@@ -614,12 +614,7 @@ enum ConfigBuilder {
             "outbounds": outbounds,
             "route": [
                 "auto_detect_interface": true,
-                "final": selectedTag,
-                "rules": [
-                    ["action": "sniff"],
-                    ["protocol": "dns", "action": "hijack-dns"],
-                    ["ip_is_private": true, "outbound": "direct"]
-                ]
+                "final": selectedTag
             ]
         ]
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
