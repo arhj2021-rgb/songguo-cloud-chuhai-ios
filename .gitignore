@@ -1,0 +1,5 @@
+CloudGPS/build/
+CloudGPS/SongguoCloudGPS.xcodeproj/
+CloudGPS/Payload/
+CloudGPS/*.ipa
+CloudGPS/ipa.sha256

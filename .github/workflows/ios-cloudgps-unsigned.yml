@@ -1,0 +1,76 @@
+name: Build CloudGPS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'CloudGPS/**'
+      - '.github/workflows/ios-cloudgps-unsigned.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: CloudGPS
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        working-directory: CloudGPS
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SongguoCloudGPS.xcodeproj \
+            -scheme SongguoCloudGPS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: CloudGPS
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/SongguoCloudGPS.app"
+          test -d "$APP_PATH"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry "松果云GPS-unsigned-v${VERSION}.ipa" Payload
+          shasum -a 256 "松果云GPS-unsigned-v${VERSION}.ipa" | tee ipa.sha256
+          echo "IPA_FILE=CloudGPS/松果云GPS-unsigned-v${VERSION}.ipa" >> "$GITHUB_ENV"
+          echo "IPA_VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: songguo-cloudgps-unsigned-ipa
+          path: |
+            ${{ env.IPA_FILE }}
+            CloudGPS/ipa.sha256
+
+      - name: Publish release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="cloudgps-ios-v$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" "$IPA_FILE" CloudGPS/ipa.sha256 \
+            --title "松果云GPS iOS 未签名 IPA $TAG" \
+            --notes "松果云GPS 辅助端未签名 IPA，仅供自签自用。需配合桌面桥与松果云端使用。"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
