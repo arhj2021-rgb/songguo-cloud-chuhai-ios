@@ -1621,3 +1621,33 @@ svg { display: block; }
 .platform-android .keep-btn:disabled { opacity: 0.6; }
 .platform-android .keep-btn:active { transform: scale(0.97); }
 .platform-android .drag-strip { display: none; }
+/* ===== iOS 自签版：隐藏扫码并让底部左右对称 ===== */
+.platform-ios #btn-qr { display: none !important; }
+.platform-ios .home-dock {
+  width: 78%;
+  max-width: 300px;
+  padding: 5px 12px;
+  gap: 0;
+}
+.platform-ios .home-dock .dock-side.left {
+  justify-content: flex-end;
+  gap: 2px;
+}
+.platform-ios .home-dock .dock-side.right {
+  justify-content: flex-start;
+}
+.platform-ios .home-history-btn {
+  width: 78px !important;
+  height: 42px !important;
+  padding: 0 !important;
+  justify-content: center;
+  border-radius: 14px;
+}
+.platform-ios .home-history-btn .history-btn-label {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.platform-ios .home-dock .history-badge {
+  top: -3px;
+  right: -2px;
+}

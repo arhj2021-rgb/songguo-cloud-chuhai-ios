@@ -21,6 +21,7 @@ targets:
     platform: iOS
     sources:
       - path: App/Sources
+      - path: App/Assets.xcassets
       - path: App/Resources/web
         type: folder
     dependencies:
@@ -31,6 +32,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.songguo.chuhai
         PRODUCT_NAME: SongguoCloudChuhai
         INFOPLIST_FILE: App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: App/App.entitlements
         GENERATE_INFOPLIST_FILE: "NO"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
