@@ -438,24 +438,11 @@ final class AppEngine: ObservableObject {
     }
 
     private func startTunnel(manager: NETunnelProviderManager, options: [String: Any]) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            var resumed = false
-            let lock = NSLock()
-            func finish(_ err: Error?) {
-                lock.lock()
-                if resumed { lock.unlock(); return }
-                resumed = true
-                lock.unlock()
-                if let err { cont.resume(throwing: err) } else { cont.resume() }
-            }
-            manager.connection.startVPNTunnel(options: options) { err in
-                finish(err)
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 6.0) {
-                finish(nil)
-            }
+        let nsOptions = options.reduce(into: [String: NSObject]()) { partial, item in
+            partial[item.key] = item.value as? NSObject
         }
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        try await manager.connection.startVPNTunnel(options: nsOptions)
+        try? await Task.sleep(nanoseconds: 500_000_000)
         if manager.connection.status == .disconnected {
             throw NSError(domain: "SongguoChuhai", code: -1, userInfo: [NSLocalizedDescriptionKey: "VPN 未能启动，请检查签名与网络扩展权限"])
         }
