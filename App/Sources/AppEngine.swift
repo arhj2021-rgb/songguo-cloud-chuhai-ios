@@ -335,21 +335,12 @@ final class AppEngine: ObservableObject {
     // MARK: - Connect
 
     private func hasPacketTunnelEntitlement() -> Bool {
-        guard let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW),
-              let symCreate = dlsym(handle, "SecTaskCreateFromSelf"),
-              let symCopy = dlsym(handle, "SecTaskCopyValueForEntitlement") else {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .isoLatin1) else {
             return false
         }
-        typealias CreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
-        typealias CopyFn = @convention(c) (CFTypeRef?, CFString?, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFTypeRef?>?
-        let create = unsafeBitCast(symCreate, to: CreateFn.self)
-        let copy = unsafeBitCast(symCopy, to: CopyFn.self)
-        guard let task = create(nil) else { return false }
-        let value = copy(task, "com.apple.developer.networking.networkextension" as CFString, nil)?.takeRetainedValue()
-        if let list = value as? [String] {
-            return list.contains("packet-tunnel-provider")
-        }
-        return false
+        return text.contains("com.apple.developer.networking.networkextension")
     }
 
     private func openExternal(proxies: [[String: Any]], selectedName: String) async -> Bool {
