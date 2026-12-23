@@ -1,0 +1,77 @@
+name: Build Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Fetch Libbox framework
+        run: |
+          set -euo pipefail
+          npm pack @cloud2303/react-native-singbox@0.1.3
+          tar -xzf react-native-singbox-0.1.3.tgz
+          mkdir -p Vendor
+          rm -rf Vendor/Libbox.xcframework
+          cp -R package/ios/Libbox.xcframework Vendor/
+          test -d Vendor/Libbox.xcframework
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SongguoCloudChuhai.xcodeproj \
+            -scheme SongguoCloudChuhai \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/SongguoCloudChuhai.app"
+          test -d "$APP_PATH"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry "松果云出海-unsigned-v${VERSION}.ipa" Payload
+          shasum -a 256 "松果云出海-unsigned-v${VERSION}.ipa" | tee ipa.sha256
+          echo "IPA_FILE=松果云出海-unsigned-v${VERSION}.ipa" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: songguo-cloud-chuhai-unsigned-ipa
+          path: |
+            ${{ env.IPA_FILE }}
+            ipa.sha256
+
+      - name: Publish release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="ios-v$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" "$IPA_FILE" ipa.sha256 --title "松果云出海 iOS 未签名 IPA $TAG" --notes "未签名 IPA，仅供自签自用。"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
