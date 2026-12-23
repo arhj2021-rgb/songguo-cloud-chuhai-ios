@@ -335,8 +335,17 @@ final class AppEngine: ObservableObject {
     // MARK: - Connect
 
     private func hasPacketTunnelEntitlement() -> Bool {
-        guard let task = SecTaskCreateFromSelf(nil) else { return false }
-        let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.networking.networkextension" as CFString, nil)
+        guard let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW),
+              let symCreate = dlsym(handle, "SecTaskCreateFromSelf"),
+              let symCopy = dlsym(handle, "SecTaskCopyValueForEntitlement") else {
+            return false
+        }
+        typealias CreateFn = @convention(c) (CFAllocator?) -> CFTypeRef?
+        typealias CopyFn = @convention(c) (CFTypeRef?, CFString?, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFTypeRef?>?
+        let create = unsafeBitCast(symCreate, to: CreateFn.self)
+        let copy = unsafeBitCast(symCopy, to: CopyFn.self)
+        guard let task = create(nil) else { return false }
+        let value = copy(task, "com.apple.developer.networking.networkextension" as CFString, nil)?.takeRetainedValue()
         if let list = value as? [String] {
             return list.contains("packet-tunnel-provider")
         }
