@@ -33,6 +33,32 @@ extension View {
     func sgCard() -> some View { modifier(SGCard()) }
 }
 
+struct SGGlass: ViewModifier {
+    var cornerRadius: CGFloat = 18
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color.white.opacity(0.55))
+                    )
+                    .shadow(color: Color(red: 0.12, green: 0.22, blue: 0.25).opacity(0.16), radius: 12, x: 0, y: 5)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Color.white.opacity(0.86), lineWidth: 1)
+            )
+    }
+}
+
+extension View {
+    func sgGlass(cornerRadius: CGFloat = 18) -> some View {
+        modifier(SGGlass(cornerRadius: cornerRadius))
+    }
+}
+
 struct SGField: ViewModifier {
     func body(content: Content) -> some View {
         content
@@ -50,7 +76,7 @@ struct SGPrimaryButtonStyle: ButtonStyle {
             .font(.system(size: 15, weight: .semibold))
             .foregroundColor(.white)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 13)
+            .padding(.vertical, 12)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(fill))
             .opacity(configuration.isPressed ? 0.84 : 1)
     }
@@ -63,8 +89,8 @@ struct SGSecondaryButtonStyle: ButtonStyle {
             .font(.system(size: 14, weight: .semibold))
             .foregroundColor(tint)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.86)))
+            .padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.84)))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(tint.opacity(0.30), lineWidth: 1))
             .opacity(configuration.isPressed ? 0.78 : 1)
     }
@@ -104,6 +130,7 @@ struct ContentView: View {
             }
         }
         .foregroundColor(.sgInk)
+        .preferredColorScheme(.light)
         .task { model.startPolling() }
     }
 }
@@ -135,7 +162,7 @@ struct LoginView: View {
                 VStack(alignment: .leading, spacing: 13) {
                     Text("登录松果账号")
                         .font(.system(size: 17, weight: .semibold))
-                    Text("登录后可查看已连接的 iPhone 并下发改定位/恢复指令；定位由电脑桌面桥通过 USB 执行。")
+                    Text("登录后可在地图上搜索、选点并下发定位，也可恢复 iPhone 真实位置；定位由电脑桌面桥通过 USB 执行。")
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)
@@ -190,256 +217,453 @@ struct LoginView: View {
     }
 }
 
+// MARK: - 主地图页
+
+private enum MainSheet: String, Identifiable {
+    case devices
+    case account
+    case saveFavorite
+    case coordinates
+    var id: String { rawValue }
+}
+
 struct MainView: View {
     @EnvironmentObject var model: AppModel
+    @State private var activeSheet: MainSheet?
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 13) {
-                header
-                accountCard
-                devicesCard
-                mapCard
-                controlCard
-                if !model.places.isEmpty { placesCard }
-                Text("定位由电脑桌面桥通过 USB 执行；请保持 iPhone 连接电脑并解锁。退出桌面桥后会自动恢复真实定位。")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.sgMuted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 18)
+        ZStack {
+            InteractiveMapView(
+                region: $model.region,
+                isSatellite: model.isSatellite,
+                target: model.targetCoordinate,
+                targetTitle: model.targetTitle,
+                device: model.deviceCoordinate,
+                deviceSimulating: model.selectedDevice?.isSimulating ?? false,
+                favorites: model.places,
+                onPick: { coordinate in
+                    model.pickMap(lat: coordinate.latitude, lon: coordinate.longitude)
+                }
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 8) {
+                MapTopBar(onAccount: { activeSheet = .account })
+                MapSearchBar()
+                if !model.searchHits.isEmpty {
+                    SearchResultsPanel(hits: model.searchHits) { hit in
+                        model.chooseHit(hit)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !model.places.isEmpty {
+                    FavoritesStrip()
+                }
+                if !model.statusMessage.isEmpty {
+                    MapStatusBanner()
+                }
+                MapBottomPanel(
+                    onDevices: { activeSheet = .devices },
+                    onSaveFavorite: { activeSheet = .saveFavorite },
+                    onCoordinates: { activeSheet = .coordinates }
+                )
             }
-            .padding(.horizontal, 15)
-            .padding(.top, 8)
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
+
+            if model.searchHits.isEmpty {
+                VStack {
+                    HStack {
+                        Spacer()
+                        MapControlStack()
+                    }
+                    .padding(.top, 100)
+                    .padding(.trailing, 14)
+                    Spacer()
+                }
+            }
+        }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .devices:
+                DevicePickerSheet()
+            case .account:
+                AccountSheet()
+            case .saveFavorite:
+                SaveFavoriteSheet(initialName: model.targetName)
+            case .coordinates:
+                CoordinateEditorSheet(initialLat: model.latText, initialLon: model.lonText)
+            }
         }
     }
+}
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
+struct MapTopBar: View {
+    @EnvironmentObject var model: AppModel
+    let onAccount: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.sgTealLight, Color.sgTeal], startPoint: .topLeading, endPoint: .bottomLeading))
-                    .frame(width: 38, height: 38)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(LinearGradient(colors: [Color.sgTealLight, Color.sgTeal], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 28, height: 28)
                 Image(systemName: "location.north.fill")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
-                    .font(.system(size: 17, weight: .semibold))
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text("松果云GPS")
-                    .font(.system(size: 18, weight: .bold))
-                Text("iPhone 辅助控制台")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 15, weight: .bold))
+                Text(model.userRole.isEmpty ? "iPhone 辅助端" : "\(model.userRole.uppercased()) · iPhone 辅助端")
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundColor(.sgMuted)
             }
-            Spacer()
-            Button {
-                model.logout()
-            } label: {
-                Text("退出")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(.sgTeal)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.white.opacity(0.75)))
-                    .overlay(Capsule().stroke(Color.sgTeal.opacity(0.18), lineWidth: 1))
+            Spacer(minLength: 4)
+            Button(action: onAccount) {
+                HStack(spacing: 4) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 13))
+                    Text("账号")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundColor(.sgTeal)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.sgTealSoft.opacity(0.92)))
             }
             .buttonStyle(.plain)
         }
-        .padding(.top, 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .sgGlass(cornerRadius: 17)
     }
+}
 
-    private var accountCard: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Color.sgTealSoft).frame(width: 40, height: 40)
-                Image(systemName: "person.fill")
-                    .foregroundColor(.sgTeal)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(model.userName.isEmpty ? "松果账号" : model.userName)
-                    .font(.system(size: 14.5, weight: .semibold))
-                Text(model.userEmail.isEmpty ? model.identifier : model.userEmail)
-                    .font(.system(size: 12))
-                    .foregroundColor(.sgMuted)
-                    .lineLimit(1)
-            }
-            Spacer()
-            if !model.userRole.isEmpty {
-                StatusTag(text: model.userRole.uppercased(), color: .sgTeal)
-            }
-        }
-        .sgCard()
-    }
+struct MapSearchBar: View {
+    @EnvironmentObject var model: AppModel
 
-    private var devicesCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack {
-                Text("我的 iPhone")
-                    .font(.system(size: 14.5, weight: .semibold))
-                if !model.devices.isEmpty {
-                    Text("\(model.devices.count) 台")
-                        .font(.system(size: 12))
-                        .foregroundColor(.sgMuted)
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.sgTeal)
+            TextField("搜索国家 / 城市 / 地点", text: $model.searchQuery)
+                .font(.system(size: 14))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit {
+                    Task { await model.searchPlaces() }
                 }
-                Spacer()
+            if model.searching {
+                ProgressView()
+                    .scaleEffect(0.72)
+                    .frame(width: 20, height: 20)
+            } else if !model.searchQuery.isEmpty {
                 Button {
-                    Task { await model.refresh(silent: false) }
+                    model.clearSearch()
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.sgTeal)
-                        .padding(7)
-                        .background(Circle().fill(Color.sgTealSoft))
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundColor(.sgMuted.opacity(0.7))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
             }
-            if model.devices.isEmpty {
-                Text("还没有设备。请在电脑上运行「松果云GPS桥接」并登录同一账号，用 USB 连接 iPhone 后会自动出现在这里。")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.sgMuted)
-                    .lineSpacing(3)
-                    .padding(.vertical, 6)
-            } else {
-                VStack(spacing: 9) {
-                    ForEach(model.devices) { device in
-                        deviceRow(device)
+            Button {
+                Task { await model.searchPlaces() }
+            } label: {
+                Image(systemName: "arrow.right.circle.fill")
+                    .font(.system(size: 19))
+                    .foregroundColor(model.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty ? .sgMuted.opacity(0.45) : .sgTeal)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty || model.searching)
+            .accessibilityLabel("搜索地点")
+
+            Divider()
+                .frame(height: 19)
+                .background(Color.sgTeal.opacity(0.18))
+
+            Button {
+                model.toggleMapType()
+            } label: {
+                Image(systemName: model.isSatellite ? "map.fill" : "globe")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.sgTeal)
+                    .frame(width: 25, height: 25)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.isSatellite ? "切换到标准地图" : "切换到卫星地图")
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .sgGlass(cornerRadius: 16)
+    }
+}
+
+struct SearchResultsPanel: View {
+    let hits: [PlaceHit]
+    let onSelect: (PlaceHit) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(hits.enumerated()), id: \.element.id) { index, hit in
+                    Button {
+                        onSelect(hit)
+                    } label: {
+                        HStack(alignment: .top, spacing: 9) {
+                            Image(systemName: "mappin.and.ellipse")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.sgTeal)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hit.name)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.sgInk)
+                                    .lineLimit(1)
+                                Text(hit.subtitle)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.sgMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.sgMuted.opacity(0.55))
+                                .padding(.top, 3)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if index < hits.count - 1 {
+                        Divider().padding(.leading, 38)
                     }
                 }
             }
         }
-        .sgCard()
+        .frame(maxHeight: 224)
+        .sgGlass(cornerRadius: 16)
+    }
+}
+
+struct MapControlStack: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            controlButton(icon: "plus", label: "放大地图") {
+                model.zoomMap(by: 0.5)
+            }
+            controlButton(icon: "minus", label: "缩小地图") {
+                model.zoomMap(by: 2.0)
+            }
+            controlButton(icon: "scope", label: "回到目标位置") {
+                model.focusOnTarget()
+            }
+            controlButton(icon: "shuffle", label: "随机飞到一个城市") {
+                Task { await model.randomFly() }
+            }
+        }
     }
 
-    private func deviceRow(_ device: CloudDevice) -> some View {
-        let selected = model.selectedID == device.id
-        return Button {
-            model.selectDevice(device)
-        } label: {
-            HStack(alignment: .top, spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color.sgTealSoft)
-                        .frame(width: 38, height: 38)
-                    Image(systemName: "iphone")
-                        .font(.system(size: 17))
-                        .foregroundColor(.sgTeal)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(device.displayName)
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(.sgInk)
-                        StatusTag(text: device.online ? "在线" : "离线", color: device.online ? .sgOk : .sgMuted)
-                        if device.isSimulating {
-                            StatusTag(text: "模拟中", color: .sgTeal)
-                        }
-                    }
-                    if !device.subtitle.isEmpty {
-                        Text(device.subtitle)
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.sgMuted)
-                    }
-                    if device.isSimulating, let p = device.position, p.count >= 2 {
-                        Text(String(format: "当前 %.6f, %.6f", p[0], p[1]))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(.sgTeal)
-                    }
-                    if !device.lastError.isEmpty {
-                        Text(device.lastError)
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.sgErr)
-                            .lineLimit(2)
-                    }
-                }
-                Spacer(minLength: 4)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.sgTeal)
-                        .font(.system(size: 17))
-                }
-            }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(selected ? Color.sgTealSoft.opacity(0.75) : Color.white.opacity(0.55))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(selected ? Color.sgTeal.opacity(0.38) : Color.sgTeal.opacity(0.10), lineWidth: 1)
-            )
+    private func controlButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.sgTeal)
+                .frame(width: 38, height: 38)
+                .background(
+                    Circle()
+                        .fill(Color.white.opacity(0.90))
+                        .shadow(color: Color.black.opacity(0.16), radius: 6, x: 0, y: 3)
+                )
+                .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
+}
 
-    private var mapCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("地图定位")
-                    .font(.system(size: 14.5, weight: .semibold))
-                Spacer()
-                Text(model.selectedStatusText)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundColor(model.selectedDevice?.online == true ? .sgOk : .sgMuted)
+struct FavoritesStrip: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(model.places) { place in
+                    Button {
+                        model.fillPlace(place)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 10))
+                                .foregroundColor(.sgWarn)
+                            Text(place.name)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.sgInk)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.white.opacity(0.90)))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.9), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(0.10), radius: 5, x: 0, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            Task { await model.deleteFavorite(place) }
+                        } label: {
+                            Label("删除收藏", systemImage: "trash")
+                        }
+                    }
+                }
             }
-            Map(coordinateRegion: $model.region, interactionModes: .all, annotationItems: model.pins) { pin in
-                MapPin(coordinate: pin.coordinate, tint: .red)
-            }
-            .frame(height: 220)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.sgTeal.opacity(0.12), lineWidth: 1))
-            if let d = model.selectedDevice, let p = d.position, p.count >= 2 {
-                Text(String(format: "模拟坐标：%.6f, %.6f", p[0], p[1]))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.sgTeal)
-            } else if let d = model.selectedDevice, let p = d.desiredPosition, p.count >= 2 {
-                Text(String(format: "待执行坐标：%.6f, %.6f", p[0], p[1]))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.sgWarn)
-            } else {
-                Text("当前没有模拟定位，显示系统真实位置")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.sgMuted)
-            }
+            .padding(.horizontal, 1)
+            .padding(.vertical, 2)
         }
-        .sgCard()
+    }
+}
+
+struct MapStatusBanner: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let isError = model.isStatusError
+        let color: Color = isError ? .sgErr : .sgTeal
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.top, 1)
+            Text(model.statusMessage)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundColor(color)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isError ? Color.white.opacity(0.94) : Color.sgTealSoft.opacity(0.95))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(color.opacity(0.22), lineWidth: 1)
+        )
+    }
+}
+
+struct MapBottomPanel: View {
+    @EnvironmentObject var model: AppModel
+    let onDevices: () -> Void
+    let onSaveFavorite: () -> Void
+    let onCoordinates: () -> Void
+
+    private var deviceStatusColor: Color {
+        guard let d = model.selectedDevice else { return .sgMuted }
+        if d.pending { return .sgWarn }
+        if d.online { return d.isSimulating ? .sgTeal : .sgOk }
+        return .sgMuted
     }
 
-    private var controlCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Text("下发定位")
-                .font(.system(size: 14.5, weight: .semibold))
-            HStack(spacing: 9) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("纬度")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.sgMuted)
-                    TextField("25.000000", text: Binding(
-                        get: { model.latText },
-                        set: { model.latText = $0; model.fieldsEdited = true }
-                    ))
-                    .keyboardType(.numbersAndPunctuation)
-                    .font(.system(size: 14, design: .monospaced))
-                    .modifier(SGField())
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Button(action: onDevices) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "iphone")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.sgTeal)
+                        Text(model.selectedDevice?.displayName ?? "选择 iPhone")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.sgInk)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.sgMuted)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("经度")
-                        .font(.system(size: 11.5))
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换 iPhone")
+
+                Spacer(minLength: 2)
+
+                Button(action: onCoordinates) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.sgMuted)
-                    TextField("97.000000", text: Binding(
-                        get: { model.lonText },
-                        set: { model.lonText = $0; model.fieldsEdited = true }
-                    ))
-                    .keyboardType(.numbersAndPunctuation)
-                    .font(.system(size: 14, design: .monospaced))
-                    .modifier(SGField())
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.white.opacity(0.72)))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("精确坐标")
+
+                Button(action: onSaveFavorite) {
+                    Image(systemName: "star")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(model.hasTarget ? .sgWarn : .sgMuted.opacity(0.5))
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.white.opacity(0.72)))
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.hasTarget)
+                .accessibilityLabel("收藏当前地点")
+
+                Button {
+                    model.toggleLock()
+                } label: {
+                    Image(systemName: model.isLocked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(model.isLocked ? .sgWarn : .sgMuted)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(model.isLocked ? Color.sgWarn.opacity(0.13) : Color.white.opacity(0.72)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.isLocked ? "解锁定位" : "锁定定位")
             }
-            HStack(spacing: 9) {
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(model.targetTitle)
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundColor(.sgInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.80)
+                Spacer(minLength: 4)
+                Text(model.selectedStatusText)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(deviceStatusColor)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(deviceStatusColor.opacity(0.11)))
+            }
+
+            Text(model.targetSubtitle)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundColor(.sgMuted)
+                .lineLimit(1)
+
+            HStack(spacing: 8) {
                 Button {
                     Task { await model.applyLocation() }
                 } label: {
-                    Text(model.busy ? "下发中…" : "改定位")
+                    HStack(spacing: 5) {
+                        if model.busy {
+                            ProgressView()
+                                .scaleEffect(0.65)
+                                .tint(.white)
+                        }
+                        Text(model.busy ? "下发中…" : "改到此处")
+                    }
                 }
                 .buttonStyle(SGPrimaryButtonStyle())
                 .disabled(model.busy || model.selectedDevice == nil)
@@ -448,60 +672,319 @@ struct MainView: View {
                 Button {
                     Task { await model.restoreRealLocation() }
                 } label: {
-                    Text("恢复真实定位")
+                    Text("恢复真实位置")
                 }
                 .buttonStyle(SGSecondaryButtonStyle())
                 .disabled(model.busy || model.selectedDevice == nil)
                 .opacity(model.busy || model.selectedDevice == nil ? 0.55 : 1)
             }
-            if !model.errorMessage.isEmpty {
-                Text(model.errorMessage)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.sgErr)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.sgErr.opacity(0.08)))
-            }
-            if !model.noticeMessage.isEmpty {
-                Text(model.noticeMessage)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.sgTeal)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.sgTealSoft.opacity(0.85)))
-            }
         }
-        .sgCard()
+        .padding(11)
+        .sgGlass(cornerRadius: 21)
     }
+}
 
-    private var placesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("常用地点")
-                .font(.system(size: 14.5, weight: .semibold))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(model.places) { place in
+// MARK: - 弹出面板
+
+struct DevicePickerSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 13) {
+                HStack {
+                    Text("选择 iPhone")
+                        .font(.system(size: 19, weight: .bold))
+                    Spacer()
+                    Button("关闭") { dismiss() }
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.sgTeal)
+                }
+                if model.devices.isEmpty {
+                    Text("还没有设备。请在电脑上运行「松果云GPS桥接」并登录同一账号，用 USB 连接 iPhone 后会自动出现在这里。")
+                        .font(.system(size: 13))
+                        .foregroundColor(.sgMuted)
+                        .lineSpacing(3)
+                        .padding(.vertical, 8)
+                } else {
+                    ForEach(model.devices) { device in
                         Button {
-                            model.fillPlace(place)
+                            model.selectDevice(device)
+                            dismiss()
                         } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(place.name)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundColor(.sgInk)
-                                Text(String(format: "%.4f, %.4f", place.lat, place.lon))
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundColor(.sgMuted)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.72)))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.sgTeal.opacity(0.15), lineWidth: 1))
+                            DeviceRowCard(device: device, selected: model.selectedID == device.id)
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                Button {
+                    Task { await model.refresh(silent: false) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("刷新设备列表")
+                    }
+                }
+                .buttonStyle(SGSecondaryButtonStyle())
+            }
+            .padding(18)
+        }
+        .background(Color.sgPaper.ignoresSafeArea())
+        .foregroundColor(.sgInk)
+    }
+}
+
+struct DeviceRowCard: View {
+    let device: CloudDevice
+    let selected: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color.sgTealSoft)
+                    .frame(width: 38, height: 38)
+                Image(systemName: "iphone")
+                    .font(.system(size: 17))
+                    .foregroundColor(.sgTeal)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(device.displayName)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(.sgInk)
+                    StatusTag(text: device.online ? "在线" : "离线", color: device.online ? .sgOk : .sgMuted)
+                    if device.isSimulating {
+                        StatusTag(text: "模拟中", color: .sgTeal)
+                    }
+                }
+                if !device.subtitle.isEmpty {
+                    Text(device.subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.sgMuted)
+                }
+                if device.isSimulating, let p = device.position, p.count >= 2 {
+                    Text(String(format: "当前 %.6f, %.6f", p[0], p[1]))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.sgTeal)
+                }
+                if !device.lastError.isEmpty {
+                    Text(device.lastError)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.sgErr)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 4)
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.sgTeal)
+                    .font(.system(size: 17))
             }
         }
-        .sgCard()
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(selected ? Color.sgTealSoft.opacity(0.75) : Color.white.opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(selected ? Color.sgTeal.opacity(0.38) : Color.sgTeal.opacity(0.10), lineWidth: 1)
+        )
+    }
+}
+
+struct AccountSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("账号与服务")
+                        .font(.system(size: 19, weight: .bold))
+                    Spacer()
+                    Button("关闭") { dismiss() }
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.sgTeal)
+                }
+
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle().fill(Color.sgTealSoft).frame(width: 42, height: 42)
+                        Image(systemName: "person.fill")
+                            .foregroundColor(.sgTeal)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.userName.isEmpty ? "松果账号" : model.userName)
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(model.userEmail.isEmpty ? model.identifier : model.userEmail)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.sgMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if !model.userRole.isEmpty {
+                        StatusTag(text: model.userRole.uppercased(), color: .sgTeal)
+                    }
+                }
+                .padding(13)
+                .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("云端服务")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.sgMuted)
+                    Text(model.cloudBase)
+                        .font(.system(size: 12))
+                        .foregroundColor(.sgInk)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(13)
+                .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
+
+                Text("辅助端用于地图搜索、选点和下发改定位/恢复指令；电脑桌面桥只负责自动连接 USB 设备并把设备上传到云端，由云端指令经桌面桥执行。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.sgMuted)
+                    .lineSpacing(3)
+
+                Button {
+                    Task { await model.refresh(silent: false) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("立即刷新设备与收藏")
+                    }
+                }
+                .buttonStyle(SGSecondaryButtonStyle())
+
+                Button {
+                    model.logout()
+                    dismiss()
+                } label: {
+                    Text("退出登录")
+                }
+                .buttonStyle(SGSecondaryButtonStyle(tint: .sgErr))
+            }
+            .padding(18)
+        }
+        .background(Color.sgPaper.ignoresSafeArea())
+        .foregroundColor(.sgInk)
+    }
+}
+
+struct SaveFavoriteSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+
+    init(initialName: String) {
+        _name = State(initialValue: String(initialName.prefix(32)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("收藏这个地点")
+                    .font(.system(size: 19, weight: .bold))
+                Spacer()
+                Button("取消") { dismiss() }
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.sgTeal)
+            }
+            if let lat = model.targetLat, let lon = model.targetLon {
+                Text(String(format: "%.5f, %.5f", lat, lon))
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundColor(.sgMuted)
+            }
+            TextField("收藏名，例如：客户门店", text: $name)
+                .modifier(SGField())
+                .onChange(of: name) { value in
+                    if value.count > 32 { name = String(value.prefix(32)) }
+                }
+            HStack(spacing: 9) {
+                Button("取消") { dismiss() }
+                    .buttonStyle(SGSecondaryButtonStyle())
+                Button {
+                    Task {
+                        await model.saveFavorite(name: name)
+                        if model.errorMessage.isEmpty { dismiss() }
+                    }
+                } label: {
+                    Text(model.savingFavorite ? "保存中…" : "收藏")
+                }
+                .buttonStyle(SGPrimaryButtonStyle())
+                .disabled(model.savingFavorite || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .opacity(model.savingFavorite || name.trimmingCharacters(in: .whitespaces).isEmpty ? 0.6 : 1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .background(Color.sgPaper.ignoresSafeArea())
+        .foregroundColor(.sgInk)
+    }
+}
+
+struct CoordinateEditorSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var latText: String
+    @State private var lonText: String
+
+    init(initialLat: String, initialLon: String) {
+        _latText = State(initialValue: initialLat)
+        _lonText = State(initialValue: initialLon)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("精确坐标")
+                    .font(.system(size: 19, weight: .bold))
+                Spacer()
+                Button("取消") { dismiss() }
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.sgTeal)
+            }
+            Text("用于精确定位；平时直接在搜索框搜地点或点地图即可。")
+                .font(.system(size: 12.5))
+                .foregroundColor(.sgMuted)
+                .lineSpacing(2)
+            HStack(spacing: 9) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("纬度")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.sgMuted)
+                    TextField("25.000000", text: $latText)
+                        .keyboardType(.numbersAndPunctuation)
+                        .font(.system(size: 14, design: .monospaced))
+                        .modifier(SGField())
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("经度")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.sgMuted)
+                    TextField("97.000000", text: $lonText)
+                        .keyboardType(.numbersAndPunctuation)
+                        .font(.system(size: 14, design: .monospaced))
+                        .modifier(SGField())
+                }
+            }
+            Button {
+                if model.setManualCoordinate(latText: latText, lonText: lonText) {
+                    dismiss()
+                }
+            } label: {
+                Text("在地图上设为目标")
+            }
+            .buttonStyle(SGPrimaryButtonStyle())
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .background(Color.sgPaper.ignoresSafeArea())
+        .foregroundColor(.sgInk)
     }
 }

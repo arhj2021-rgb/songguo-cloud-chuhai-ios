@@ -25,8 +25,18 @@ final class AppModel: ObservableObject {
     @Published var places: [CloudPlace] = []
     @Published var selectedID: String?
 
+    // 地图目标点：只在地图上预览，点「改到此处」后才下发到云端。
+    @Published var targetLat: Double?
+    @Published var targetLon: Double?
+    @Published var targetName: String = ""
     @Published var latText: String = ""
     @Published var lonText: String = ""
+
+    @Published var searchQuery: String = ""
+    @Published var searchHits: [PlaceHit] = []
+    @Published var searching: Bool = false
+    @Published var isSatellite: Bool = false
+    @Published var isLocked: Bool = false
 
     @Published var region = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074),
@@ -35,11 +45,12 @@ final class AppModel: ObservableObject {
 
     @Published var loading: Bool = false
     @Published var busy: Bool = false
+    @Published var savingFavorite: Bool = false
     @Published var errorMessage: String = ""
     @Published var noticeMessage: String = ""
     @Published var lastUpdated: Date?
 
-    var fieldsEdited: Bool = false
+    private var targetEdited: Bool = false
     private var pollTask: Task<Void, Never>?
 
     var selectedDevice: CloudDevice? {
@@ -47,20 +58,54 @@ final class AppModel: ObservableObject {
         return devices.first { $0.id == sid }
     }
 
-    var pins: [MapPoint] {
-        guard let d = selectedDevice, let c = d.coordinate else { return [] }
-        return [MapPoint(id: d.id, coordinate: c, title: d.displayName)]
+    var targetCoordinate: CLLocationCoordinate2D? {
+        guard let lat = targetLat, let lon = targetLon else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+
+    var deviceCoordinate: CLLocationCoordinate2D? {
+        selectedDevice?.coordinate
+    }
+
+    var hasTarget: Bool { targetLat != nil && targetLon != nil }
+
+    var targetTitle: String {
+        if let lat = targetLat, let lon = targetLon {
+            return targetName.isEmpty ? String(format: "目标 %.5f, %.5f", lat, lon) : targetName
+        }
+        if let d = selectedDevice, d.isSimulating, let p = d.position, p.count >= 2 {
+            return String(format: "模拟位置 %.5f, %.5f", p[0], p[1])
+        }
+        return "还没有选择目标位置"
+    }
+
+    var targetSubtitle: String {
+        if let lat = targetLat, let lon = targetLon {
+            return String(format: "%.5f, %.5f", lat, lon)
+        }
+        return "搜索国家 / 城市 / 地点，或直接点地图选点"
     }
 
     var selectedStatusText: String {
         guard let d = selectedDevice else { return "未选择设备" }
+        if d.pending { return "等待生效…" }
         if d.online {
             if d.isSimulating { return "在线 · 模拟定位中" }
             return "在线 · 真实定位"
         }
-        if d.pending { return "等待桥接执行…" }
         if !d.bridgeOnline { return "离线 · 桌面桥未连接" }
         return "离线 · 请检查 USB 连接"
+    }
+
+    var statusMessage: String {
+        if !errorMessage.isEmpty { return errorMessage }
+        if !noticeMessage.isEmpty { return noticeMessage }
+        if let d = selectedDevice, !d.lastError.isEmpty { return d.lastError }
+        return ""
+    }
+
+    var isStatusError: Bool {
+        !errorMessage.isEmpty || (selectedDevice?.lastError.isEmpty == false && noticeMessage.isEmpty)
     }
 
     func startPolling() {
@@ -104,7 +149,15 @@ final class AppModel: ObservableObject {
         password = ""
         errorMessage = ""
         noticeMessage = ""
-        fieldsEdited = false
+        targetLat = nil
+        targetLon = nil
+        targetName = ""
+        latText = ""
+        lonText = ""
+        targetEdited = false
+        searchQuery = ""
+        searchHits = []
+        isLocked = false
     }
 
     func refresh(silent: Bool) async {
@@ -117,13 +170,24 @@ final class AppModel: ObservableObject {
             devices = ds
             places = ps
             lastUpdated = Date()
+
+            var selectionChanged = false
             if let sid = selectedID, ds.contains(where: { $0.id == sid }) {
-                // keep selection
+                // 保持当前设备
             } else {
+                let previous = selectedID
                 selectedID = ds.first?.id
-                fieldsEdited = false
+                selectionChanged = previous != selectedID
+                if selectionChanged {
+                    targetEdited = false
+                    targetLat = nil
+                    targetLon = nil
+                    targetName = ""
+                    latText = ""
+                    lonText = ""
+                }
             }
-            syncFieldsFromDeviceIfNeeded()
+            syncTargetFromDeviceIfNeeded(center: selectionChanged)
             if !silent { errorMessage = "" }
         } catch {
             if let e = error as? APIError, e.message.contains("失效") {
@@ -136,51 +200,192 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func syncFieldsFromDeviceIfNeeded() {
-        guard !fieldsEdited, let d = selectedDevice else { return }
+    private func syncTargetFromDeviceIfNeeded(center: Bool) {
+        guard !targetEdited, let d = selectedDevice else { return }
         if let p = d.position ?? d.desiredPosition, p.count >= 2 {
+            let changed = targetLat == nil || targetLon == nil ||
+                abs((targetLat ?? 0) - p[0]) > 0.0001 ||
+                abs((targetLon ?? 0) - p[1]) > 0.0001
+            targetLat = p[0]
+            targetLon = p[1]
             latText = String(format: "%.6f", p[0])
             lonText = String(format: "%.6f", p[1])
-            centerMap(lat: p[0], lon: p[1])
+            if changed || targetName.isEmpty {
+                targetName = d.isSimulating ? "当前模拟位置" : "当前定位"
+            }
+            if center && changed {
+                centerMap(lat: p[0], lon: p[1], span: 0.06)
+            }
+        } else {
+            targetLat = nil
+            targetLon = nil
+            targetName = ""
+            latText = ""
+            lonText = ""
         }
     }
 
     func selectDevice(_ device: CloudDevice) {
         selectedID = device.id
-        fieldsEdited = false
+        targetEdited = false
+        searchHits = []
         noticeMessage = ""
-        if let p = device.position ?? device.desiredPosition, p.count >= 2 {
-            latText = String(format: "%.6f", p[0])
-            lonText = String(format: "%.6f", p[1])
-            centerMap(lat: p[0], lon: p[1])
-        }
+        errorMessage = ""
+        targetLat = nil
+        targetLon = nil
+        targetName = ""
+        syncTargetFromDeviceIfNeeded(center: true)
     }
 
-    func centerMap(lat: Double, lon: Double) {
+    func centerMap(lat: Double, lon: Double, span: Double = 0.06) {
         region = MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: lat, longitude: lon),
-            span: MKCoordinateSpan(latitudeDelta: 0.06, longitudeDelta: 0.06)
+            span: MKCoordinateSpan(latitudeDelta: span, longitudeDelta: span)
         )
     }
 
-    func fillPlace(_ place: CloudPlace) {
-        latText = String(format: "%.6f", place.lat)
-        lonText = String(format: "%.6f", place.lon)
-        fieldsEdited = true
-        noticeMessage = "已填入「\(place.name)」，点「改定位」下发"
+    func zoomMap(by factor: Double) {
+        let latDelta = min(max(region.span.latitudeDelta * factor, 0.0008), 80.0)
+        let lonDelta = min(max(region.span.longitudeDelta * factor, 0.0008), 100.0)
+        region = MKCoordinateRegion(
+            center: region.center,
+            span: MKCoordinateSpan(latitudeDelta: latDelta, longitudeDelta: lonDelta)
+        )
+    }
+
+    func focusOnTarget() {
+        if let lat = targetLat, let lon = targetLon {
+            let span = min(max(region.span.latitudeDelta, 0.008), 0.12)
+            centerMap(lat: lat, lon: lon, span: span)
+        } else if let c = deviceCoordinate {
+            centerMap(lat: c.latitude, lon: c.longitude, span: 0.06)
+        }
+    }
+
+    func toggleMapType() {
+        isSatellite.toggle()
+    }
+
+    func toggleLock() {
+        isLocked.toggle()
         errorMessage = ""
-        centerMap(lat: place.lat, lon: place.lon)
+        noticeMessage = isLocked ? "已锁定定位，防止误触；要再改先点锁图标解锁" : "已解锁定位"
+    }
+
+    func clearSearch() {
+        searchQuery = ""
+        searchHits = []
+        errorMessage = ""
+    }
+
+    func searchPlaces() async {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            searchHits = []
+            return
+        }
+        guard !searching else { return }
+        searching = true
+        errorMessage = ""
+        noticeMessage = ""
+        searchHits = []
+        let hits = await PlaceSearchService.shared.search(q)
+        searching = false
+        searchHits = hits
+        if let first = hits.first {
+            setTarget(lat: first.lat, lon: first.lon, name: first.name, moveMap: true, span: 0.06)
+            noticeMessage = "找到 \(hits.count) 个结果，已选第一条；点「改到此处」才会改 iPhone"
+        } else {
+            noticeMessage = "没有搜到「\(q)」，可直接在地图上点选，或换个关键词"
+        }
+    }
+
+    func chooseHit(_ hit: PlaceHit) {
+        setTarget(lat: hit.lat, lon: hit.lon, name: hit.name, moveMap: true, span: 0.06)
+        searchHits = []
+        errorMessage = ""
+        noticeMessage = "目标已设为「\(hit.name)」，点「改到此处」才会改 iPhone"
+    }
+
+    func pickMap(lat: Double, lon: Double) {
+        setTarget(lat: lat, lon: lon, name: "地图选点", moveMap: false, span: 0.06)
+        searchHits = []
+        errorMessage = ""
+        noticeMessage = "已在地图上选点；点「改到此处」才会改 iPhone"
+    }
+
+    func setManualCoordinate(latText: String, lonText: String) -> Bool {
+        let latRaw = latText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lonRaw = lonText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lat = Double(latRaw), let lon = Double(lonRaw) else {
+            errorMessage = "纬度、经度请输入数字"
+            return false
+        }
+        guard lat >= -90, lat <= 90, lon >= -180, lon <= 180 else {
+            errorMessage = "坐标超出范围：纬度 -90~90，经度 -180~180"
+            return false
+        }
+        setTarget(lat: lat, lon: lon, name: String(format: "坐标 %.5f, %.5f", lat, lon), moveMap: true, span: 0.02)
+        errorMessage = ""
+        noticeMessage = "已设置精确坐标；点「改到此处」才会改 iPhone"
+        return true
+    }
+
+    private func setTarget(lat: Double, lon: Double, name: String, moveMap: Bool, span: Double) {
+        targetLat = lat
+        targetLon = lon
+        targetName = name
+        latText = String(format: "%.6f", lat)
+        lonText = String(format: "%.6f", lon)
+        targetEdited = true
+        if moveMap {
+            centerMap(lat: lat, lon: lon, span: span)
+        }
+    }
+
+    func fillPlace(_ place: CloudPlace) {
+        setTarget(lat: place.lat, lon: place.lon, name: place.name, moveMap: true, span: 0.04)
+        searchHits = []
+        errorMessage = ""
+        noticeMessage = "已选收藏「\(place.name)」，点「改到此处」才会改 iPhone"
+    }
+
+    func randomFly() async {
+        errorMessage = ""
+        noticeMessage = ""
+        guard !isLocked else {
+            errorMessage = "定位已锁定，请先点锁图标解锁"
+            return
+        }
+        guard selectedDevice != nil else {
+            errorMessage = "还没有可用的 iPhone，请先在电脑上连接并登录桌面桥"
+            return
+        }
+        guard !busy else { return }
+        let city = PlaceSearchService.shared.randomCity()
+        let lat = min(max(city.lat + Double.random(in: -0.03...0.03), -85), 85)
+        let lon = min(max(city.lon + Double.random(in: -0.03...0.03), -179), 179)
+        setTarget(lat: lat, lon: lon, name: "\(city.name) · 随机", moveMap: true, span: 0.06)
+        searchHits = []
+        await applyLocation()
+        if errorMessage.isEmpty {
+            noticeMessage = "随机飞到「\(city.name)」，已下发并自动锁定"
+        }
     }
 
     func applyLocation() async {
         errorMessage = ""
         noticeMessage = ""
+        guard !isLocked else {
+            errorMessage = "定位已锁定，请先点锁图标解锁"
+            return
+        }
         guard let device = selectedDevice else {
             errorMessage = "还没有可用的 iPhone，请先在电脑上连接并登录桌面桥"
             return
         }
-        guard let lat = Double(latText.trimmingCharacters(in: .whitespaces)), let lon = Double(lonText.trimmingCharacters(in: .whitespaces)) else {
-            errorMessage = "纬度、经度请输入数字"
+        guard let lat = targetLat, let lon = targetLon else {
+            errorMessage = "请先搜索地点、点地图选点，或填写精确坐标"
             return
         }
         guard lat >= -90, lat <= 90, lon >= -180, lon <= 180 else {
@@ -191,9 +396,9 @@ final class AppModel: ObservableObject {
         busy = true
         do {
             try await APIClient.shared.setLocation(deviceID: device.id, lat: lat, lon: lon)
-            noticeMessage = "已下发改定位，等待桌面桥执行…"
-            fieldsEdited = false
-            centerMap(lat: lat, lon: lon)
+            targetEdited = false
+            isLocked = true
+            noticeMessage = "已下发「\(targetTitle)」，等待桌面桥执行并自动锁定…"
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             await refresh(silent: true)
         } catch {
@@ -205,6 +410,10 @@ final class AppModel: ObservableObject {
     func restoreRealLocation() async {
         errorMessage = ""
         noticeMessage = ""
+        guard !isLocked else {
+            errorMessage = "定位已锁定，请先点锁图标解锁"
+            return
+        }
         guard let device = selectedDevice else {
             errorMessage = "还没有可用的 iPhone，请先在电脑上连接并登录桌面桥"
             return
@@ -213,13 +422,54 @@ final class AppModel: ObservableObject {
         busy = true
         do {
             try await APIClient.shared.clearLocation(deviceID: device.id)
+            targetEdited = false
+            targetLat = nil
+            targetLon = nil
+            targetName = ""
+            latText = ""
+            lonText = ""
+            searchHits = []
             noticeMessage = "已下发恢复真实定位，等待桌面桥执行…"
-            fieldsEdited = false
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             await refresh(silent: true)
         } catch {
             errorMessage = error.localizedDescription
         }
         busy = false
+    }
+
+    func saveFavorite(name: String) async {
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+        guard let lat = targetLat, let lon = targetLon else {
+            errorMessage = "请先选择目标位置再收藏"
+            return
+        }
+        guard !trimmed.isEmpty else {
+            errorMessage = "收藏名不能为空"
+            return
+        }
+        guard !savingFavorite else { return }
+        savingFavorite = true
+        errorMessage = ""
+        do {
+            places = try await APIClient.shared.addPlace(name: trimmed, lat: lat, lon: lon)
+            noticeMessage = "已加入收藏「\(trimmed)」"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        savingFavorite = false
+    }
+
+    func deleteFavorite(_ place: CloudPlace) async {
+        guard !savingFavorite else { return }
+        savingFavorite = true
+        errorMessage = ""
+        do {
+            places = try await APIClient.shared.removePlace(id: place.id)
+            noticeMessage = "已删除收藏「\(place.name)」"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        savingFavorite = false
     }
 }

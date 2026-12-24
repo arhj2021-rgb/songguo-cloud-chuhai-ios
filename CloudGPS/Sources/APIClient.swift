@@ -241,4 +241,17 @@ final class APIClient {
         let enc = deviceID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceID
         _ = try await request("POST", "/devices/\(enc)/clear", body: [:])
     }
+
+    func addPlace(name: String, lat: Double, lon: Double) async throws -> [CloudPlace] {
+        let obj = try await request("POST", "/places", body: ["name": name, "lat": lat, "lon": lon])
+        let raw = (obj["places"] as? [[String: Any]]) ?? []
+        return raw.map { CloudPlace.from($0) }
+    }
+
+    func removePlace(id: String) async throws -> [CloudPlace] {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let obj = try await request("DELETE", "/places/\(enc)")
+        let raw = (obj["places"] as? [[String: Any]]) ?? []
+        return raw.map { CloudPlace.from($0) }
+    }
 }
