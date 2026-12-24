@@ -4,8 +4,9 @@ import Foundation
 import IDevice
 import Network
 
-/// 本机自签控制端：通过官方 WireGuard 回环隧道（10.7.0.1:49152）连接 iOS 本机的
-/// remotepairingd，挂载 DDI 后走 DVT LocationSimulation 直接修改整机定位。
+/// 本机自签控制端：通过 Clash Mi 的 TUN 回环（loopback-address: 10.7.0.1）
+/// 连接 iOS 本机的 remotepairingd（10.7.0.1:49152），挂载 DDI 后走 DVT LocationSimulation
+/// 直接修改整机定位；同一条 VPN 还能同时代理翻墙流量。
 final class LocalGPSController: @unchecked Sendable {
     static let shared = LocalGPSController()
 
@@ -112,7 +113,7 @@ final class LocalGPSController: @unchecked Sendable {
             }
             connection.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + timeout) {
-                finish(false, "连接 \(self.host):\(self.port) 超时（请确认官方 WireGuard 的「松果回环」隧道已开启）")
+                finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Clash Mi 已连接带 loopback-address: 10.7.0.1 的配置）")
             }
         }
     }
@@ -150,7 +151,7 @@ final class LocalGPSController: @unchecked Sendable {
     func setLocation(latitude: Double, longitude: Double) async throws {
         let (ok, msg) = await probeLoopback()
         guard ok else {
-            throw LocalGPSError(step: "回环隧道未连通", message: "\(msg)。请先在官方 WireGuard 中开启「松果回环」隧道")
+            throw LocalGPSError(step: "回环隧道未连通", message: "\(msg)。请先在 Clash Mi 中开启带 loopback-address: 10.7.0.1 的配置")
         }
         let pairing = try loadPairing()
         try await openTunnelIfNeeded(pairing: pairing)

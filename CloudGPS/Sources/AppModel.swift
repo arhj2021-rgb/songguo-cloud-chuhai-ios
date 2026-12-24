@@ -23,8 +23,35 @@ final class AppModel: ObservableObject {
     @Published var showServerSettings: Bool = false
 
     @Published var devices: [CloudDevice] = []
-    @Published var places: [CloudPlace] = []
+    @Published var cloudPlaces: [CloudPlace] = []
+    @Published var localPlaces: [CloudPlace] = []
     @Published var selectedID: String?
+
+    /// 收藏 = 本机收藏 + 云端收藏；未登录也能收藏常用地点。
+    var places: [CloudPlace] { localPlaces + cloudPlaces }
+
+    private static let localPlacesKey = "cg_local_places_v1"
+
+    init() {
+        localPlaces = AppModel.loadLocalPlaces()
+    }
+
+    private static func loadLocalPlaces() -> [CloudPlace] {
+        guard let data = UserDefaults.standard.data(forKey: localPlacesKey),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return raw.map { CloudPlace.from($0) }
+    }
+
+    private func persistLocalPlaces() {
+        let raw: [[String: Any]] = localPlaces.map {
+            ["id": $0.id, "name": $0.name, "lat": $0.lat, "lon": $0.lon]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: raw, options: []) {
+            UserDefaults.standard.set(data, forKey: Self.localPlacesKey)
+        }
+    }
 
     // 地图目标点：只在地图上预览，点「改到此处」后才下发到云端。
     @Published var targetLat: Double?
@@ -209,7 +236,7 @@ final class AppModel: ObservableObject {
         APIClient.shared.logout()
         loggedIn = false
         devices = []
-        places = []
+        cloudPlaces = []
         selectedID = nil
         password = ""
         errorMessage = ""
@@ -234,7 +261,7 @@ final class AppModel: ObservableObject {
         do {
             let (ds, ps) = try await APIClient.shared.fetchDevices()
             devices = ds
-            places = ps
+            cloudPlaces = ps
             lastUpdated = Date()
 
             var selectionChanged = false
@@ -560,11 +587,21 @@ final class AppModel: ObservableObject {
         guard !savingFavorite else { return }
         savingFavorite = true
         errorMessage = ""
-        do {
-            places = try await APIClient.shared.addPlace(name: trimmed, lat: lat, lon: lon)
-            noticeMessage = "已加入收藏「\(trimmed)」"
-        } catch {
-            errorMessage = error.localizedDescription
+        if APIClient.shared.isLoggedIn {
+            do {
+                cloudPlaces = try await APIClient.shared.addPlace(name: trimmed, lat: lat, lon: lon)
+                noticeMessage = "已加入收藏「\(trimmed)」"
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        } else {
+            // 未登录也能收藏：存在本机，不依赖云端账号。
+            let place = CloudPlace(
+                id: "local-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+                name: trimmed, lat: lat, lon: lon)
+            localPlaces.append(place)
+            persistLocalPlaces()
+            noticeMessage = "已加入本机收藏「\(trimmed)」"
         }
         savingFavorite = false
     }
@@ -573,11 +610,20 @@ final class AppModel: ObservableObject {
         guard !savingFavorite else { return }
         savingFavorite = true
         errorMessage = ""
-        do {
-            places = try await APIClient.shared.removePlace(id: place.id)
+        if place.id.hasPrefix("local-") {
+            localPlaces.removeAll { $0.id == place.id }
+            persistLocalPlaces()
             noticeMessage = "已删除收藏「\(place.name)」"
-        } catch {
-            errorMessage = error.localizedDescription
+        } else if APIClient.shared.isLoggedIn {
+            do {
+                cloudPlaces = try await APIClient.shared.removePlace(id: place.id)
+                noticeMessage = "已删除收藏「\(place.name)」"
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        } else {
+            cloudPlaces.removeAll { $0.id == place.id }
+            noticeMessage = "已删除收藏「\(place.name)」"
         }
         savingFavorite = false
     }

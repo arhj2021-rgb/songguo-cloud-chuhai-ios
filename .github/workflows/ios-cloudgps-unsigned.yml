@@ -82,5 +82,5 @@ jobs:
           TAG="cloudgps-ios-v$(date +%Y%m%d-%H%M%S)"
           gh release create "$TAG" "$IPA_FILE" CloudGPS/ipa.sha256 \
             --title "松果云GPS iOS 未签名 IPA $TAG" \
-            --notes "松果云GPS 自签辅助端未签名 IPA：配合官方 WireGuard 回环隧道，在手机本机直接修改定位。"
+            --notes "松果云GPS 自签辅助端未签名 IPA：配合 Clash Mi 回环配置（loopback-address: 10.7.0.1），同一条 VPN 同时翻墙并在手机本机直接修改定位。"
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"

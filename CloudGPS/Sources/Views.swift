@@ -170,6 +170,10 @@ struct LoginView: View {
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
+                        Text("使用前打开 Clash Mi，连接带 loopback-address: 10.7.0.1 的松果回环配置；翻墙和本机定位共用这一条 VPN。")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.sgMuted)
+                            .lineSpacing(3)
                         Button {
                             model.enterLocalMode()
                         } label: {
@@ -183,7 +187,7 @@ struct LoginView: View {
                 VStack(alignment: .leading, spacing: 13) {
                     Text("登录松果账号")
                         .font(.system(size: 17, weight: .semibold))
-                    Text("登录后可同步设备与收藏；完成配对后定位由本机直接执行，电脑桌面桥只负责首次配对上传。")
+                    Text("登录后可同步设备与收藏；本机定位由自签辅助端经 Clash Mi 回环直接执行，Windows 只负责首次配对。")
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)
@@ -227,7 +231,7 @@ struct LoginView: View {
                 }
                 .sgCard()
 
-                Text("本应用为自用辅助端，不商用；请配合桌面桥与松果账号使用")
+                Text("本应用为自用辅助端，不商用；请配合 Clash Mi 的松果回环配置与松果账号使用")
                     .font(.system(size: 11.5))
                     .foregroundColor(.sgMuted)
                     .multilineTextAlignment(.center)
@@ -889,7 +893,7 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("本机已配对时，由官方 WireGuard 回环隧道 + 自签辅助端直接修改整机定位；电脑桌面桥只负责首次配对与上传云端。")
+                Text("本机已配对时，由 Clash Mi 的松果回环配置（loopback-address: 10.7.0.1）+ 自签辅助端直接修改整机定位；同一条 VPN 可同时翻墙，Windows 只负责首次配对。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
