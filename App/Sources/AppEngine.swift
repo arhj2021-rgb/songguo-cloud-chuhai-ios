@@ -349,13 +349,18 @@ final class AppEngine: ObservableObject {
                 lock.unlock()
                 cont.resume(returning: dict)
             }
-            connection.sendProviderMessage(payload) { data in
-                guard let data,
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    finish([:])
-                    return
+            do {
+                try connection.sendProviderMessage(payload) { data in
+                    guard let data,
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        finish([:])
+                        return
+                    }
+                    finish(obj)
                 }
-                finish(obj)
+            } catch {
+                finish([:])
+                return
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) { finish([:]) }
         }
