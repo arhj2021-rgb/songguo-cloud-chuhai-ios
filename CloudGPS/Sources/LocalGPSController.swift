@@ -1,0 +1,541 @@
+import CryptoKit
+import Darwin
+import Foundation
+import IDevice
+import Network
+
+/// 本机自签控制端：通过官方 WireGuard 回环隧道（10.7.0.1:49152）连接 iOS 本机的
+/// remotepairingd，挂载 DDI 后走 DVT LocationSimulation 直接修改整机定位。
+final class LocalGPSController: @unchecked Sendable {
+    static let shared = LocalGPSController()
+
+    struct LocalGPSError: LocalizedError {
+        let step: String
+        let message: String
+        var errorDescription: String? { "\(step)：\(message)" }
+    }
+
+    private enum Timeout {
+        static let tunnel: TimeInterval = 30
+        static let query: TimeInterval = 30
+        static let mount: TimeInterval = 180
+        static let location: TimeInterval = 20
+        static let send: TimeInterval = 15
+    }
+
+    private let host = "10.7.0.1"
+    private let port: UInt16 = 49152
+    private let hostname = "songguo"
+    private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
+    
+
+    private var adapter: OpaquePointer?
+    private var handshake: OpaquePointer?
+    private var server: OpaquePointer?
+    private var location: OpaquePointer?
+
+    private init() {}
+
+    // MARK: - Pairing file
+
+    private var documentsDir: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    private var supportDir: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private var supportPairingURL: URL { supportDir.appendingPathComponent("rppairing.plist") }
+    private var documentsPairingURL: URL { documentsDir.appendingPathComponent("rppairing.plist") }
+
+    var hasPairingFile: Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: supportPairingURL.path) || fm.fileExists(atPath: documentsPairingURL.path)
+    }
+
+    /// Windows 首次配对时把 rppairing.plist 推进 App 的 Documents，这里自动收编到 Application Support。
+    @discardableResult
+    func adoptPairingFileIfNeeded() -> Bool {
+        let fm = FileManager.default
+        guard let dropped = try? Data(contentsOf: documentsPairingURL), !dropped.isEmpty else {
+            return fm.fileExists(atPath: supportPairingURL.path)
+        }
+        if let current = try? Data(contentsOf: supportPairingURL), current == dropped {
+            return true
+        }
+        do {
+            try dropped.write(to: supportPairingURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: supportPairingURL.path)
+            return true
+        } catch {
+            return fm.fileExists(atPath: supportPairingURL.path)
+        }
+    }
+
+    private func loadPairing() throws -> Data {
+        _ = adoptPairingFileIfNeeded()
+        if let data = try? Data(contentsOf: supportPairingURL), !data.isEmpty { return data }
+        if let data = try? Data(contentsOf: documentsPairingURL), !data.isEmpty { return data }
+        throw LocalGPSError(step: "读取配对文件", message: "还没有 rppairing.plist，请先用 Windows 桌面桥完成首次配对")
+    }
+
+    // MARK: - TCP probe
+
+    /// 只测试到 10.7.0.1:49152 的 TCP 是否连通；remotepairingd 不是 HTTP 服务，连接成功即说明回环生效。
+    func probeLoopback(timeout: TimeInterval = 4) async -> (Bool, String) {
+        await withCheckedContinuation { cont in
+            let gate = ResumeGate()
+            let connection = NWConnection(
+                host: NWEndpoint.Host(host),
+                port: NWEndpoint.Port(rawValue: port) ?? .any,
+                using: .tcp
+            )
+            let finish: (Bool, String) -> Void = { ok, msg in
+                guard gate.claim() else { return }
+                connection.cancel()
+                cont.resume(returning: (ok, msg))
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    finish(true, "回环隧道已连通 \(self.host):\(self.port)")
+                case .failed(let error):
+                    finish(false, "连接 \(self.host):\(self.port) 失败：\(error.localizedDescription)")
+                case .waiting(let error):
+                    finish(false, "连接 \(self.host):\(self.port) 等待中：\(error.localizedDescription)")
+                default:
+                    break
+                }
+            }
+            connection.start(queue: self.queue)
+            self.queue.asyncAfter(deadline: .now() + timeout) {
+                finish(false, "连接 \(self.host):\(self.port) 超时（请确认官方 WireGuard 的「松果回环」隧道已开启）")
+            }
+        }
+    }
+
+    // MARK: - Public actions
+
+    /// 完整跑一遍：回环 → 配对 → DDI → 定位服务，返回每一步结果，供界面显示与排查。
+    func diagnose() async -> String {
+        var lines: [String] = []
+        let (ok, msg) = await probeLoopback()
+        lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
+        guard ok else { return lines.joined(separator: "\n") }
+        do {
+            let pairing = try loadPairing()
+            lines.append("✅ 配对文件已读取（\(pairing.count) 字节）")
+            try await openTunnelIfNeeded(pairing: pairing)
+            lines.append("✅ RPPairing 隧道已建立")
+            let mounted = try await isDDIMounted()
+            lines.append(mounted ? "✅ DDI 已挂载" : "ℹ️ DDI 未挂载，准备安装")
+            if !mounted {
+                let method = DDIMethod.current
+                let dir = try await prepareDDI(method: method)
+                lines.append("✅ DDI 文件就绪（\(method.rawValue)）")
+                try await mountDDI(from: dir, method: method)
+                lines.append("✅ DDI 安装完成")
+            }
+            try await openLocationIfNeeded()
+            lines.append("✅ 定位服务已就绪")
+        } catch {
+            lines.append("❌ \(error.localizedDescription)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    func setLocation(latitude: Double, longitude: Double) async throws {
+        let (ok, msg) = await probeLoopback()
+        guard ok else {
+            throw LocalGPSError(step: "回环隧道未连通", message: "\(msg)。请先在官方 WireGuard 中开启「松果回环」隧道")
+        }
+        let pairing = try loadPairing()
+        try await openTunnelIfNeeded(pairing: pairing)
+        let mounted = try await isDDIMounted()
+        if !mounted {
+            let dev = try? await developerMode()
+            if dev == false {
+                throw LocalGPSError(step: "Developer Mode", message: "请在 iPhone 设置 > 隐私与安全性 中打开开发者模式")
+            }
+            let method = DDIMethod.current
+            let dir = try await prepareDDI(method: method)
+            try await mountDDI(from: dir, method: method)
+        }
+        try await openLocationIfNeeded()
+        try await setLocationLocked(latitude: latitude, longitude: longitude)
+    }
+
+    func restoreRealLocation() async throws {
+        guard location != nil else { return }
+        try await run(Timeout.send, "恢复真实定位") {
+            defer { self.closeLocked() }
+            guard let location = self.location else { return }
+            try Self.check(location_simulation_clear(location), "恢复真实定位")
+        }
+    }
+
+    // MARK: - Device link
+
+    private func openTunnelIfNeeded(pairing: Data) async throws {
+        if adapter != nil { return }
+        try await run(Timeout.tunnel, "建立 RPPairing 隧道") { try self.openTunnelLocked(pairing) }
+    }
+
+    private func openTunnelLocked(_ pairing: Data) throws {
+        closeLocked()
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
+            throw LocalGPSError(step: "地址", message: "无效回环地址 \(host)")
+        }
+
+        var pairingHandle: OpaquePointer?
+        try Self.check(pairing.withUnsafeBytes { raw in
+            rp_pairing_file_from_bytes(raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count), &pairingHandle)
+        }, "读取配对文件")
+        defer { rp_pairing_file_free(pairingHandle) }
+
+        var newAdapter: OpaquePointer?
+        var newHandshake: OpaquePointer?
+        let err = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                tunnel_create_rppairing(
+                    $0, socklen_t(MemoryLayout<sockaddr_in>.size), hostname, pairingHandle,
+                    nil, nil, &newAdapter, &newHandshake)
+            }
+        }
+        adapter = newAdapter
+        handshake = newHandshake
+        do {
+            try Self.check(err, "连接 \(host):\(port)")
+        } catch {
+            closeLocked()
+            throw error
+        }
+    }
+
+    private func isDDIMounted() async throws -> Bool {
+        try await run(Timeout.query, "查询 DDI") { try self.isDDIMountedLocked() }
+    }
+
+    private func isDDIMountedLocked() throws -> Bool {
+        let (adapter, handshake) = try tunnel()
+        var cryptexError: Error?
+        var installed: UnsafeMutablePointer<InstalledCryptexC>?
+        do {
+            try Self.check(cryptexd_installed_ddi(adapter, handshake, &installed), "查询 DDI")
+            if installed != nil {
+                cryptexd_free_installed_cryptex(installed)
+                return true
+            }
+        } catch {
+            cryptexError = error
+        }
+        do {
+            var mounter: OpaquePointer?
+            try Self.check(image_mounter_connect_rsd(adapter, handshake, &mounter), "连接 Image Mounter")
+            defer { image_mounter_free(mounter) }
+            var devices: UnsafeMutablePointer<plist_t?>?
+            var count = 0
+            try Self.check(image_mounter_copy_devices(mounter, &devices, &count), "查询已挂载镜像")
+            if let devices { idevice_plist_array_free(devices, UInt(count)) }
+            return count > 0
+        } catch {
+            if let cryptexError { throw cryptexError }
+            return false
+        }
+    }
+
+    private func developerMode() async throws -> Bool? {
+        try await run(Timeout.query, "读取开发者模式") {
+            let (adapter, handshake) = try self.tunnel()
+            var lockdown: OpaquePointer?
+            try Self.check(lockdownd_connect_rsd(adapter, handshake, &lockdown), "连接 Lockdown")
+            defer { lockdownd_client_free(lockdown) }
+            var value: plist_t?
+            try Self.check(
+                lockdownd_get_value(lockdown, "DeveloperModeStatus", "com.apple.security.mac.amfi", &value),
+                "读取 DeveloperModeStatus")
+            defer { plist_free(value) }
+            guard plist_get_node_type(value) == PLIST_BOOLEAN else { return nil }
+            var on: UInt8 = 0
+            plist_get_bool_val(value, &on)
+            return on != 0
+        }
+    }
+
+    private func mountDDI(from directory: URL, method: DDIMethod) async throws {
+        try await run(Timeout.mount, "安装 DDI") { try self.mountDDILocked(directory, method: method) }
+    }
+
+    private func mountDDILocked(_ directory: URL, method: DDIMethod) throws {
+        let (adapter, handshake) = try tunnel()
+        switch method {
+        case .cryptex:
+            var assets: OpaquePointer?
+            try Self.check(cryptex1_assets_load(directory.path, &assets), "读取 DDI 资源")
+            defer { cryptex1_assets_free(assets) }
+            try Self.check(cryptexd_install_ddi(adapter, handshake, assets, nil), "安装 DDI cryptex")
+        case .personalized:
+            func file(_ name: String) throws -> Data {
+                let url = directory.appendingPathComponent(name)
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                    throw LocalGPSError(step: "读取 DDI", message: "缺少 \(name)")
+                }
+                return data
+            }
+            let image = try file("Image.dmg")
+            let trustcache = try file("Image.dmg.trustcache")
+            let manifest = try file("BuildManifest.plist")
+
+            var lockdown: OpaquePointer?
+            try Self.check(lockdownd_connect_rsd(adapter, handshake, &lockdown), "连接 Lockdown")
+            defer { lockdownd_client_free(lockdown) }
+            var value: plist_t?
+            try Self.check(lockdownd_get_value(lockdown, "UniqueChipID", nil, &value), "读取 UniqueChipID")
+            defer { plist_free(value) }
+            var chipID: UInt64 = 0
+            plist_get_uint_val(value, &chipID)
+            guard chipID != 0 else { throw LocalGPSError(step: "读取 DDI", message: "UniqueChipID 为空") }
+
+            var mounter: OpaquePointer?
+            try Self.check(image_mounter_connect_rsd(adapter, handshake, &mounter), "连接 Image Mounter")
+            defer { image_mounter_free(mounter) }
+            let err = image.withUnsafeBytes { img in
+                trustcache.withUnsafeBytes { tc in
+                    manifest.withUnsafeBytes { bm in
+                        image_mounter_mount_personalized_rsd(
+                            mounter, adapter, handshake,
+                            img.bindMemory(to: UInt8.self).baseAddress, img.count,
+                            tc.bindMemory(to: UInt8.self).baseAddress, tc.count,
+                            bm.bindMemory(to: UInt8.self).baseAddress, bm.count,
+                            nil, chipID)
+                    }
+                }
+            }
+            try Self.check(err, "挂载 DDI")
+        }
+    }
+
+    private func openLocationIfNeeded() async throws {
+        if location != nil { return }
+        try await run(Timeout.location, "打开定位服务") { try self.openLocationLocked() }
+    }
+
+    private func openLocationLocked() throws {
+        closeLocationLocked()
+        let (adapter, handshake) = try tunnel()
+        do {
+            var newServer: OpaquePointer?
+            try Self.check(remote_server_connect_rsd(adapter, handshake, &newServer), "连接 DVT")
+            server = newServer
+            var newLocation: OpaquePointer?
+            try Self.check(location_simulation_new(server, &newLocation), "打开定位通道")
+            location = newLocation
+        } catch {
+            closeLocationLocked()
+            throw error
+        }
+    }
+
+    private func setLocationLocked(latitude: Double, longitude: Double) async throws {
+        try await run(Timeout.send, "修改定位") {
+            guard let location = self.location else {
+                throw LocalGPSError(step: "修改定位", message: "定位通道未打开")
+            }
+            do {
+                try Self.check(location_simulation_set(location, latitude, longitude), "修改定位")
+            } catch {
+                self.closeLocationLocked()
+                throw error
+            }
+        }
+    }
+
+    private func tunnel() throws -> (OpaquePointer, OpaquePointer) {
+        guard let adapter, let handshake else {
+            throw LocalGPSError(step: "连接设备", message: "RPPairing 隧道未建立")
+        }
+        return (adapter, handshake)
+    }
+
+    private func closeLocationLocked() {
+        if let location { location_simulation_free(location) }
+        if let server { remote_server_free(server) }
+        location = nil
+        server = nil
+    }
+
+    private func closeLocked() {
+        let (location, server, handshake, adapter) = (self.location, self.server, self.handshake, self.adapter)
+        self.location = nil
+        self.server = nil
+        self.handshake = nil
+        self.adapter = nil
+        DispatchQueue.global(qos: .utility).async {
+            if let location { location_simulation_free(location) }
+            if let server { remote_server_free(server) }
+            if let handshake { rsd_handshake_free(handshake) }
+            if let adapter { adapter_free(adapter) }
+        }
+    }
+
+    // MARK: - DDI files
+
+    enum DDIMethod: String {
+        case cryptex
+        case personalized
+
+        static var current: DDIMethod {
+            let v = ProcessInfo.processInfo.operatingSystemVersion
+            return (v.majorVersion > 26 || (v.majorVersion == 26 && v.minorVersion >= 4)) ? .cryptex : .personalized
+        }
+
+        var folder: String {
+            switch self {
+            case .cryptex: return "Xcode_iOS_DDI_Cryptex"
+            case .personalized: return "Xcode_iOS_DDI_Personalized"
+            }
+        }
+
+        var files: [(name: String, sha256: String)] {
+            switch self {
+            case .cryptex:
+                return [
+                    ("BuildManifest.plist", "27385d7582b03b36bb3104e22b520aee0c47d72fecb4e8ecfe12ef5d966c7012"),
+                    ("Image.dmg", "873097f695a8b9734e2abc54f795a8874d40ff6fd11208ecb01ef29534c7c176"),
+                    ("Image.dmg.trustcache", "f7f21986074eee03a215aca16ecfc78d6bf183600d8a0d2fb691f9896782e6f0"),
+                    ("Image.dmg.cryptex_info", "edf49aef55aacc063d4d7be05b713bb545ce2993b3f62bcc15eccd75e610ee6c"),
+                    ("Image.dmg.root_hash", "3543fad2805b88119695c417e12679380b3b5a2742994bbcc839c8e2de5d7302"),
+                ]
+            case .personalized:
+                return [
+                    ("BuildManifest.plist", "8edd4a2f4f4ef1fbd7bfe49785d8badc673d1395d1d94d85b132ca8ab5ecaf54"),
+                    ("Image.dmg", "05fd807da5e19f030fa4941f24800c965c6c77982ab572dd5d1ef778fb69f9ca"),
+                    ("Image.dmg.trustcache", "36af60889ff5a737874a26daeb8e1a0139ebfebec6ec2e4d8f6a3c1bf1dce35c"),
+                ]
+            }
+        }
+    }
+
+    private var ddiRoot: URL { supportDir.appendingPathComponent("DDI", isDirectory: true) }
+
+    private func prepareDDI(method: DDIMethod) async throws -> URL {
+        let fm = FileManager.default
+        let target = ddiRoot.appendingPathComponent(method.rawValue, isDirectory: true)
+        try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+        // Windows 首次配对时可以顺带把 DDI 放进 App 的 Documents/DDI/<folder>/，直接采用，省去手机下载。
+        let dropped = documentsDir.appendingPathComponent("DDI/\(method.folder)", isDirectory: true)
+        for file in method.files {
+            let dest = target.appendingPathComponent(file.name)
+            if Self.sha256(of: dest) == file.sha256 { continue }
+            try? fm.removeItem(at: dest)
+            let local = dropped.appendingPathComponent(file.name)
+            if fm.fileExists(atPath: local.path) {
+                try? fm.copyItem(at: local, to: dest)
+                if Self.sha256(of: dest) == file.sha256 { continue }
+                try? fm.removeItem(at: dest)
+            }
+            try await downloadDDIFile(method: method, name: file.name, sha256: file.sha256, to: dest)
+        }
+        return target
+    }
+
+    private func downloadDDIFile(method: DDIMethod, name: String, sha256: String, to dest: URL) async throws {
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let urls: [URL] = [
+            URL(string: "https://songguo.qd.je/cgbuild/ddi/\(method.folder)/\(encoded)"),
+            URL(string: "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/d2d3e18b695e0e0bec3051f13e7ca6e0a50241e9/PersonalizedImages/\(method.folder)/\(encoded)"),
+            URL(string: "http://107.149.103.58/ddi/\(method.folder)/\(encoded)"),
+        ].compactMap { $0 }
+        var lastError = "没有可用下载源"
+        for url in urls {
+            do {
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 60
+                let (data, response) = try await URLSession.shared.data(for: req)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200 else { lastError = "\(url.host ?? "") HTTP \(code)"; continue }
+                let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                guard digest == sha256 else { lastError = "\(url.host ?? "") 校验不一致"; continue }
+                try data.write(to: dest, options: .atomic)
+                return
+            } catch {
+                lastError = "\(url.host ?? "") \(error.localizedDescription)"
+            }
+        }
+        throw LocalGPSError(step: "下载 DDI", message: "\(name) 失败：\(lastError)")
+    }
+
+    private static func sha256(of url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Timeout wrapper
+
+    private func run<T>(_ timeout: TimeInterval, _ step: String, _ body: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { cont in
+            let gate = ResumeGate()
+            let deadline = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            deadline.schedule(deadline: .now() + timeout, leeway: .milliseconds(300))
+            deadline.setEventHandler {
+                deadline.cancel()
+                guard gate.claim() else { return }
+                cont.resume(throwing: LocalGPSError(step: step, message: "超时（\(Int(timeout)) 秒无响应）"))
+            }
+            deadline.resume()
+            queue.async(qos: .utility) {
+                guard gate.begin() else { return }
+                let result = Result { try body() }
+                if gate.claim() {
+                    deadline.cancel()
+                    cont.resume(with: result)
+                }
+            }
+        }
+    }
+
+    private static func check(_ err: UnsafeMutablePointer<IdeviceFfiError>?, _ step: String) throws {
+        guard let err else { return }
+        let message = err.pointee.message.map { String(cString: $0) } ?? "unknown error"
+        let code = err.pointee.code
+        let subCode = err.pointee.sub_code
+        idevice_error_free(err)
+        let codes = subCode != 0 ? "\(code)/\(subCode)" : "\(code)"
+        throw LocalGPSError(step: step, message: "\(message)（错误码 \(codes)）")
+    }
+}
+
+private final class ResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    private var began = false
+
+    func begin() -> Bool {
+        lock.locked {
+            began = !done
+            return began
+        }
+    }
+
+    func claim() -> Bool {
+        lock.locked {
+            defer { done = true }
+            return !done
+        }
+    }
+}
+private extension NSLock {
+    func locked<T>(_ body: () -> T) -> T {
+        lock()
+        defer { unlock() }
+        return body()
+    }
+}

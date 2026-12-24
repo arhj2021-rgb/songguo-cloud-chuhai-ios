@@ -18,6 +18,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Download IDevice SDK
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 -o /tmp/idevice.zip https://github.com/jkcoxson/idevice/releases/download/v0.1.68/idevice-xcframework-v0.1.68.zip
+          echo "c9eccdd1942de756d746a2569d93302774ab0eff1cff314ec8118f768b3d8dc7  /tmp/idevice.zip" | shasum -a 256 -c -
+          rm -rf /tmp/idevice_x CloudGPS/Frameworks
+          mkdir -p /tmp/idevice_x CloudGPS/Frameworks
+          unzip -q /tmp/idevice.zip 'swift/IDevice.xcframework/*' -d /tmp/idevice_x
+          cp -R /tmp/idevice_x/swift/IDevice.xcframework CloudGPS/Frameworks/IDevice.xcframework
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -72,5 +82,5 @@ jobs:
           TAG="cloudgps-ios-v$(date +%Y%m%d-%H%M%S)"
           gh release create "$TAG" "$IPA_FILE" CloudGPS/ipa.sha256 \
             --title "松果云GPS iOS 未签名 IPA $TAG" \
-            --notes "松果云GPS 辅助端未签名 IPA，仅供自签自用。需配合桌面桥与松果云端使用。"
+            --notes "松果云GPS 自签辅助端未签名 IPA：配合官方 WireGuard 回环隧道，在手机本机直接修改定位。"
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"

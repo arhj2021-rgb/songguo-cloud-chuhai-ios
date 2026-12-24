@@ -123,7 +123,7 @@ struct ContentView: View {
                 endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
-            if model.loggedIn {
+            if model.loggedIn || model.localMode {
                 MainView()
             } else {
                 LoginView()
@@ -131,7 +131,10 @@ struct ContentView: View {
         }
         .foregroundColor(.sgInk)
         .preferredColorScheme(.light)
-        .task { model.startPolling() }
+        .task {
+            model.detectLocalMode()
+            model.startPolling()
+        }
     }
 }
 
@@ -153,16 +156,34 @@ struct LoginView: View {
                     .shadow(color: Color.sgTeal.opacity(0.28), radius: 14, x: 0, y: 8)
                     Text("松果云GPS")
                         .font(.system(size: 26, weight: .bold))
-                    Text("云端主控 · USB 桥接 · iPhone 辅助端")
+                    Text("云端主控 · 本机自签辅助端")
                         .font(.system(size: 13))
                         .foregroundColor(.sgMuted)
                 }
                 .padding(.top, 28)
 
+                if model.hasLocalPairing {
+                    VStack(alignment: .leading, spacing: 11) {
+                        Text("本机已配对")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("这台 iPhone 已完成首次配对，可直接在手机上搜索地点、选点并修改整机定位，不再依赖 Windows。")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.sgMuted)
+                            .lineSpacing(3)
+                        Button {
+                            model.enterLocalMode()
+                        } label: {
+                            Text("进入本机控制")
+                        }
+                        .buttonStyle(SGPrimaryButtonStyle())
+                    }
+                    .sgCard()
+                }
+
                 VStack(alignment: .leading, spacing: 13) {
                     Text("登录松果账号")
                         .font(.system(size: 17, weight: .semibold))
-                    Text("登录后可在地图上搜索、选点并下发定位，也可恢复 iPhone 真实位置；定位由电脑桌面桥通过 USB 执行。")
+                    Text("登录后可同步设备与收藏；完成配对后定位由本机直接执行，电脑桌面桥只负责首次配对上传。")
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)
@@ -868,10 +889,34 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("辅助端用于地图搜索、选点和下发改定位/恢复指令；电脑桌面桥只负责自动连接 USB 设备并把设备上传到云端，由云端指令经桌面桥执行。")
+                Text("本机已配对时，由官方 WireGuard 回环隧道 + 自签辅助端直接修改整机定位；电脑桌面桥只负责首次配对与上传云端。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
+
+                if model.localMode {
+                    Button {
+                        Task { await model.runDiagnostics() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if model.diagnosticsRunning {
+                                ProgressView().scaleEffect(0.7)
+                            }
+                            Text(model.diagnosticsRunning ? "正在测试本机链路…" : "测试本机链路")
+                        }
+                    }
+                    .buttonStyle(SGSecondaryButtonStyle())
+                    .disabled(model.diagnosticsRunning)
+
+                    if !model.localLog.isEmpty {
+                        Text(model.localLog)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(.sgInk)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.72)))
+                    }
+                }
 
                 Button {
                     Task { await model.refresh(silent: false) }

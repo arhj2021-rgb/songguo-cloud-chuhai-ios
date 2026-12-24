@@ -51,10 +51,38 @@ final class AppModel: ObservableObject {
     @Published var noticeMessage: String = ""
     @Published var lastUpdated: Date?
 
+    // 本机自签控制：配对文件存在时由手机自己改定位，不再需要 Windows 桌面桥。
+    @Published var localMode: Bool = false
+    @Published var localSimulating: Bool = false
+    @Published var localLat: Double?
+    @Published var localLon: Double?
+    @Published var localLog: String = ""
+    @Published var diagnosticsRunning: Bool = false
+
     private var targetEdited: Bool = false
     private var pollTask: Task<Void, Never>?
 
+    var hasLocalPairing: Bool { LocalGPSController.shared.hasPairingFile }
+
     var selectedDevice: CloudDevice? {
+        if localMode {
+            return CloudDevice(
+                id: "local-iphone",
+                name: "本机 iPhone",
+                model: "自签辅助端",
+                ios: "",
+                udid: "",
+                online: true,
+                pending: false,
+                pendingAction: "",
+                isSimulating: localSimulating,
+                position: localLat.flatMap { lat in localLon.map { [lat, $0] } },
+                desiredPosition: nil,
+                lastError: "",
+                lastSeen: 0,
+                bridgeOnline: true
+            )
+        }
         guard let sid = selectedID else { return nil }
         return devices.first { $0.id == sid }
     }
@@ -89,6 +117,7 @@ final class AppModel: ObservableObject {
 
     var selectedStatusText: String {
         guard let d = selectedDevice else { return "未选择设备" }
+        if localMode { return d.isSimulating ? "本机控制 · 模拟定位中" : "本机控制 · 真实定位" }
         if d.pending { return "等待生效…" }
         if d.online {
             if d.isSimulating { return "在线 · 模拟定位中" }
@@ -107,6 +136,41 @@ final class AppModel: ObservableObject {
 
     var isStatusError: Bool {
         !errorMessage.isEmpty || (selectedDevice?.lastError.isEmpty == false && noticeMessage.isEmpty)
+    }
+
+    func detectLocalMode() {
+        if LocalGPSController.shared.hasPairingFile {
+            localMode = true
+        }
+        loggedIn = APIClient.shared.isLoggedIn
+    }
+
+    func enterLocalMode() {
+        errorMessage = ""
+        noticeMessage = ""
+        localMode = true
+        selectedID = nil
+        targetEdited = false
+        if !hasLocalPairing {
+            noticeMessage = "还没有配对文件：请先用 Windows 桌面桥完成首次配对"
+        } else {
+            noticeMessage = "本机已配对，直接在手机上控制定位"
+        }
+    }
+
+    func runDiagnostics() async {
+        guard !diagnosticsRunning else { return }
+        diagnosticsRunning = true
+        let result = await LocalGPSController.shared.diagnose()
+        localLog = result
+        if result.contains("❌") {
+            errorMessage = result.components(separatedBy: "\n").last ?? result
+            noticeMessage = ""
+        } else {
+            errorMessage = ""
+            noticeMessage = "本机链路测试全部通过"
+        }
+        diagnosticsRunning = false
     }
 
     func startPolling() {
@@ -164,6 +228,7 @@ final class AppModel: ObservableObject {
     func refresh(silent: Bool) async {
         guard APIClient.shared.isLoggedIn else {
             loggedIn = false
+            if localMode { syncTargetFromDeviceIfNeeded(center: false) }
             return
         }
         do {
@@ -368,7 +433,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard selectedDevice != nil else {
-            errorMessage = "还没有可用的 iPhone，请先在电脑上连接并登录桌面桥"
+            errorMessage = "还没有可用的 iPhone，请先登录或完成本机配对"
             return
         }
         guard !busy else { return }
@@ -379,7 +444,7 @@ final class AppModel: ObservableObject {
         searchHits = []
         await applyLocation()
         if errorMessage.isEmpty {
-            noticeMessage = "随机飞到「\(city.name)」，已下发并自动锁定"
+            noticeMessage = "随机飞到「\(city.name)」，已生效并自动锁定"
         }
     }
 
@@ -390,8 +455,8 @@ final class AppModel: ObservableObject {
             errorMessage = "定位已锁定，请先点锁图标解锁"
             return
         }
-        guard let device = selectedDevice else {
-            errorMessage = "还没有可用的 iPhone，请先在电脑上连接并登录桌面桥"
+        guard selectedDevice != nil else {
+            errorMessage = "还没有可用的 iPhone，请先登录或完成本机配对"
             return
         }
         guard let lat = targetLat, let lon = targetLon else {
@@ -404,11 +469,27 @@ final class AppModel: ObservableObject {
         }
         guard !busy else { return }
         busy = true
+        let title = targetTitle
+        if localMode {
+            do {
+                try await LocalGPSController.shared.setLocation(latitude: lat, longitude: lon)
+                targetEdited = false
+                isLocked = true
+                localSimulating = true
+                localLat = lat
+                localLon = lon
+                noticeMessage = "已把本机定位改到「\(title)」，已自动锁定"
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            busy = false
+            return
+        }
         do {
-            try await APIClient.shared.setLocation(deviceID: device.id, lat: lat, lon: lon)
+            try await APIClient.shared.setLocation(deviceID: selectedDevice!.id, lat: lat, lon: lon)
             targetEdited = false
             isLocked = true
-            noticeMessage = "已下发「\(targetTitle)」，等待桌面桥执行并自动锁定…"
+            noticeMessage = "已下发「\(title)」，等待桌面桥执行并自动锁定…"
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             await refresh(silent: true)
         } catch {
@@ -424,21 +505,29 @@ final class AppModel: ObservableObject {
             errorMessage = "定位已锁定，请先点锁图标解锁"
             return
         }
-        guard let device = selectedDevice else {
-            errorMessage = "还没有可用的 iPhone，请先在电脑上连接并登录桌面桥"
+        guard selectedDevice != nil else {
+            errorMessage = "还没有可用的 iPhone，请先登录或完成本机配对"
             return
         }
         guard !busy else { return }
         busy = true
+        if localMode {
+            do {
+                try await LocalGPSController.shared.restoreRealLocation()
+                resetTargetAfterRestore()
+                localSimulating = false
+                localLat = nil
+                localLon = nil
+                noticeMessage = "已恢复本机真实定位"
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            busy = false
+            return
+        }
         do {
-            try await APIClient.shared.clearLocation(deviceID: device.id)
-            targetEdited = false
-            targetLat = nil
-            targetLon = nil
-            targetName = ""
-            latText = ""
-            lonText = ""
-            searchHits = []
+            try await APIClient.shared.clearLocation(deviceID: selectedDevice!.id)
+            resetTargetAfterRestore()
             noticeMessage = "已下发恢复真实定位，等待桌面桥执行…"
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             await refresh(silent: true)
@@ -446,6 +535,16 @@ final class AppModel: ObservableObject {
             errorMessage = error.localizedDescription
         }
         busy = false
+    }
+
+    private func resetTargetAfterRestore() {
+        targetEdited = false
+        targetLat = nil
+        targetLon = nil
+        targetName = ""
+        latText = ""
+        lonText = ""
+        searchHits = []
     }
 
     func saveFavorite(name: String) async {
