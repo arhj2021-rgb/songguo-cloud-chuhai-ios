@@ -408,6 +408,10 @@ struct SearchResultsPanel: View {
     let hits: [PlaceHit]
     let onSelect: (PlaceHit) -> Void
 
+    private var panelHeight: CGFloat {
+        min(CGFloat(hits.count) * 58 + 2, 224)
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
@@ -447,7 +451,7 @@ struct SearchResultsPanel: View {
                 }
             }
         }
-        .frame(maxHeight: 224)
+        .frame(height: panelHeight)
         .sgGlass(cornerRadius: 16)
     }
 }

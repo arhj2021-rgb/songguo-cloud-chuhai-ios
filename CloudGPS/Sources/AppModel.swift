@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import MapKit
 import CoreLocation
 
@@ -278,6 +279,10 @@ final class AppModel: ObservableObject {
         errorMessage = ""
     }
 
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     func searchPlaces() async {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
@@ -285,6 +290,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard !searching else { return }
+        dismissKeyboard()
         searching = true
         errorMessage = ""
         noticeMessage = ""
@@ -301,6 +307,7 @@ final class AppModel: ObservableObject {
     }
 
     func chooseHit(_ hit: PlaceHit) {
+        dismissKeyboard()
         setTarget(lat: hit.lat, lon: hit.lon, name: hit.name, moveMap: true, span: 0.06)
         searchHits = []
         errorMessage = ""
@@ -308,6 +315,7 @@ final class AppModel: ObservableObject {
     }
 
     func pickMap(lat: Double, lon: Double) {
+        dismissKeyboard()
         setTarget(lat: lat, lon: lon, name: "地图选点", moveMap: false, span: 0.06)
         searchHits = []
         errorMessage = ""

@@ -74,7 +74,11 @@ struct InteractiveMapView: UIViewRepresentable {
             abs(current.span.longitudeDelta - region.span.longitudeDelta) >
             max(region.span.longitudeDelta * 0.015, 0.00005)
         if centerMoved || spanChanged {
+            context.coordinator.suppressRegionBinding = true
             map.setRegion(region, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak coord = context.coordinator] in
+                coord?.suppressRegionBinding = false
+            }
         }
         context.coordinator.syncAnnotations()
     }
@@ -83,6 +87,7 @@ struct InteractiveMapView: UIViewRepresentable {
         var parent: InteractiveMapView
         weak var mapView: MKMapView?
         private var annotationSignature: String = ""
+        var suppressRegionBinding: Bool = false
 
         init(_ parent: InteractiveMapView) {
             self.parent = parent
@@ -111,6 +116,10 @@ struct InteractiveMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            if suppressRegionBinding {
+                suppressRegionBinding = false
+                return
+            }
             let current = mapView.region
             let binding = parent.region
             let centerMoved = abs(current.center.latitude - binding.center.latitude) > 0.00008 ||
