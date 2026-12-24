@@ -332,8 +332,10 @@ struct MapTopBar: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .background(Capsule().fill(Color.sgTealSoft.opacity(0.92)))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contentShape(Rectangle())
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -368,6 +370,8 @@ struct MapSearchBar: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 15))
                         .foregroundColor(.sgMuted.opacity(0.7))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空搜索")
@@ -378,6 +382,8 @@ struct MapSearchBar: View {
                 Image(systemName: "arrow.right.circle.fill")
                     .font(.system(size: 19))
                     .foregroundColor(model.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty ? .sgMuted.opacity(0.45) : .sgTeal)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(model.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty || model.searching)
@@ -393,7 +399,8 @@ struct MapSearchBar: View {
                 Image(systemName: model.isSatellite ? "map.fill" : "globe")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.sgTeal)
-                    .frame(width: 25, height: 25)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(model.isSatellite ? "切换到标准地图" : "切换到卫星地图")
@@ -481,7 +488,8 @@ struct MapControlStack: View {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.sgTeal)
-                .frame(width: 38, height: 38)
+                .frame(width: 42, height: 42)
+                .contentShape(Rectangle())
                 .background(
                     Circle()
                         .fill(Color.white.opacity(0.90))
@@ -490,6 +498,7 @@ struct MapControlStack: View {
                 .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .contentShape(Rectangle())
         .accessibilityLabel(label)
     }
 }
@@ -595,8 +604,11 @@ struct MapBottomPanel: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundColor(.sgMuted)
                     }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .contentShape(Rectangle())
                 .accessibilityLabel("切换 iPhone")
 
                 Spacer(minLength: 2)
@@ -605,20 +617,24 @@ struct MapBottomPanel: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.sgMuted)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                         .background(Circle().fill(Color.white.opacity(0.72)))
                 }
                 .buttonStyle(.plain)
+                .contentShape(Rectangle())
                 .accessibilityLabel("精确坐标")
 
                 Button(action: onSaveFavorite) {
                     Image(systemName: "star")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(model.hasTarget ? .sgWarn : .sgMuted.opacity(0.5))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                         .background(Circle().fill(Color.white.opacity(0.72)))
                 }
                 .buttonStyle(.plain)
+                .contentShape(Rectangle())
                 .disabled(!model.hasTarget)
                 .accessibilityLabel("收藏当前地点")
 
@@ -628,10 +644,12 @@ struct MapBottomPanel: View {
                     Image(systemName: model.isLocked ? "lock.fill" : "lock.open")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(model.isLocked ? .sgWarn : .sgMuted)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                         .background(Circle().fill(model.isLocked ? Color.sgWarn.opacity(0.13) : Color.white.opacity(0.72)))
                 }
                 .buttonStyle(.plain)
+                .contentShape(Rectangle())
                 .accessibilityLabel(model.isLocked ? "解锁定位" : "锁定定位")
             }
 
