@@ -189,7 +189,9 @@ final class AppModel: ObservableObject {
                 }
             }
             syncTargetFromDeviceIfNeeded(center: selectionChanged)
-            if !silent { errorMessage = "" }
+            if !silent || errorMessage.hasPrefix("连不上云端") {
+                errorMessage = ""
+            }
         } catch {
             if let e = error as? APIError, e.message.contains("失效") {
                 APIClient.shared.logout()
