@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>松果云出海</title>
-  <script>document.documentElement.classList.add("platform-android","platform-ios");</script>
+  <script>document.documentElement.classList.add("platform-ios");</script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -61,7 +61,7 @@
 
       <div class="home-error" id="home-error" hidden></div>
 
-      <!-- 卡片内底部细长浮空岛：左 粘贴/图片，中 开始，右 扫码/打开 -->
+      <!-- 卡片内底部细长浮空岛：左 粘贴/图片，中 开始，右 历史记录 -->
       <div class="home-dock glass-dock">
         <div class="dock-side left">
           <button class="dock-btn" id="btn-paste" type="button" title="从剪贴板粘贴文字">
@@ -73,10 +73,6 @@
             <span>图片</span>
           </button>
 
-          <button class="dock-btn" id="btn-qr" type="button" title="摄像头扫码">
-            <svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"/><rect x="7" y="7" width="4" height="4" rx=".6"/><rect x="13" y="7" width="4" height="4" rx=".6"/><rect x="7" y="13" width="4" height="4" rx=".6"/><path d="M13 13h2v2h-2zM17 15h2M15 17h4"/></svg>
-            <span>扫码</span>
-          </button>
         </div>
 
         <button class="start-orb" id="btn-start" type="button" title="开始解析">
@@ -120,7 +116,6 @@
       </div>
 
       <input type="file" id="file-image" accept="image/*" hidden>
-      <input type="file" id="file-qr" accept="image/*" hidden>
       <input type="file" id="file-open" accept=".txt,.yaml,.yml,.json,.conf,.ini,.cfg,text/plain,image/*" hidden>
     </div>
   </section>
@@ -219,7 +214,7 @@
 
       <div class="panel-error" id="panel-error" hidden></div>
 
-      <!-- 卡片内底部细长浮空岛：模式切换 / 连接 / 最小化 -->
+      <!-- 卡片内底部细长浮空岛：模式切换 / 连接 -->
       <div class="panel-dock glass-dock">
         <div class="mode-switch" role="tablist" aria-label="上网模式">
           <button type="button" class="mode-btn active" data-mode="smart">智能上网</button>
@@ -231,10 +226,6 @@
             <svg class="connect-icon" id="connect-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5L19 12 8 18.5Z"></path></svg>
             <span id="connect-label">开始</span>
           </span>
-        </button>
-        <button class="keep-btn" id="btn-keep" type="button" aria-pressed="false" title="常驻后台">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M7.2 6.2a7 7 0 1 0 9.6 0"/></svg>
-          <span>常驻后台</span>
         </button>
       </div>
 

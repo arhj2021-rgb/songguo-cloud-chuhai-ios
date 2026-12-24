@@ -1651,3 +1651,27 @@ svg { display: block; }
   top: -3px;
   right: -2px;
 }
+
+/* ===== iOS 1.1.0：去掉扫码/常驻后的底部浮岛重排 ===== */
+.platform-ios .home-dock {
+  width: 84%;
+  max-width: 312px;
+  padding: 5px 14px;
+  gap: 4px;
+}
+.platform-ios .home-dock .dock-side.left { gap: 4px; }
+.platform-ios .home-dock .dock-btn {
+  width: 38px;
+  height: 44px;
+}
+.platform-ios .home-history-btn {
+  width: 80px !important;
+  height: 44px !important;
+}
+.platform-ios .panel-dock {
+  width: 70%;
+  max-width: 268px;
+  gap: 14px;
+  justify-content: center;
+}
+.platform-ios .panel-dock .mode-switch { flex: 0 0 128px; }

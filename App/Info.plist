@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.3</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>5</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
@@ -36,10 +36,5 @@
 	<string>松果云出海需要相机权限扫描二维码节点</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>松果云出海需要相册权限读取二维码图片</string>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>shadowrocket</string>
-		<string>rocket</string>
-	</array>
 </dict>
 </plist>

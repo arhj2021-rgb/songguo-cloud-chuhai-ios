@@ -27,11 +27,13 @@ final class AppEngine: ObservableObject {
     private var connected: Bool = false
     private var testing: Bool = false
     private var lastError: String = ""
-    private var keepAlive: Bool = true
     private var lastPage: String = "home"
-    private var externalSyncedKey: String = ""
     private var history: [[String: Any]] = []
     private var vpnManager: NETunnelProviderManager?
+    private var updateInfo: [String: Any] = [:]
+    private var updateChecked = false
+    private let updateManifestURL = "https://songguo.qd.je/updates/chuhai/ios/update.json"
+    private let appVersion = "1.1.0"
 
     private init() {
         let fm = FileManager.default
@@ -51,9 +53,7 @@ final class AppEngine: ObservableObject {
         rawProxies = obj["raw_proxies"] as? [[String: Any]] ?? []
         selected = obj["selected"] as? String ?? ""
         mode = (obj["mode"] as? String) == "global" ? "global" : "smart"
-        keepAlive = obj["keep_alive"] as? Bool ?? true
         lastPage = (obj["last_page"] as? String) == "panel" ? "panel" : "home"
-        externalSyncedKey = obj["external_synced_key"] as? String ?? ""
         history = obj["history"] as? [[String: Any]] ?? []
     }
 
@@ -63,9 +63,7 @@ final class AppEngine: ObservableObject {
             "raw_proxies": rawProxies,
             "selected": selected,
             "mode": mode,
-            "keep_alive": keepAlive,
             "last_page": lastPage,
-            "external_synced_key": externalSyncedKey,
             "history": history
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
@@ -106,7 +104,7 @@ final class AppEngine: ObservableObject {
             stopVPN()
             return stateJson(ok: true)
         case "traffic":
-            return ["ok": true, "download": 0, "upload": 0]
+            return await trafficSnapshot()
         case "set_page":
             let page = args.count > 0 ? (args[0] as? String ?? "home") : "home"
             let normalized = page == "panel" ? "panel" : "home"
@@ -115,21 +113,10 @@ final class AppEngine: ObservableObject {
                 saveState()
             }
             return ["ok": true, "page": normalized]
-        case "set_keep_alive":
-            keepAlive = args.count > 0 ? (args[0] as? Bool ?? true) : true
-            saveState()
-            if let m = vpnManager {
-                m.isOnDemandEnabled = keepAlive
-                if keepAlive {
-                    let rule = NEOnDemandRuleConnect()
-                    rule.interfaceTypeMatch = .any
-                    m.onDemandRules = [rule]
-                } else {
-                    m.onDemandRules = []
-                }
-                try? await saveManager(m)
-            }
-            return stateJson(ok: true)
+        case "check_update":
+            let info = await checkForUpdate(force: true)
+            await showUpdateAlertIfNeeded(info)
+            return ["ok": true, "update": info]
         case "read_clipboard":
             return ["ok": true, "text": UIPasteboard.general.string ?? ""]
         case "scan_qr":
@@ -148,10 +135,6 @@ final class AppEngine: ObservableObject {
             history.removeAll()
             saveState()
             return ["ok": true, "history": publicHistory()]
-        case "open_external":
-            let name = args.count > 0 ? (args[0] as? String ?? "") : selected
-            let target = name.isEmpty ? selected : name
-            return await externalConnectResult(proxies: rawProxies, selectedName: target)
         default:
             return stateJson(ok: false, error: "未知接口")
         }
@@ -190,9 +173,7 @@ final class AppEngine: ObservableObject {
             "core_running": connected,
             "testing": testing,
             "last_error": lastError,
-            "keep_alive": keepAlive,
             "last_page": lastPage,
-            "external_mode": !hasPacketTunnelEntitlement(),
             "total": nodes.count,
             "reachable": nodes.filter { ($0["latency"] as? Int ?? 0) > 0 }.count
         ]
@@ -228,7 +209,6 @@ final class AppEngine: ObservableObject {
                 selected = nodes.first?["name"] as? String ?? ""
             }
             lastPage = "panel"
-            externalSyncedKey = ""
             saveState()
             return stateJson(ok: true)
         } catch {
@@ -349,78 +329,133 @@ final class AppEngine: ObservableObject {
 
     // MARK: - Connect
 
-    private func hasPacketTunnelEntitlement() -> Bool {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-              let data = try? Data(contentsOf: url),
-              let text = String(data: data, encoding: .isoLatin1) else {
-            return false
-        }
-        return text.contains("com.apple.developer.networking.networkextension")
-    }
+    // MARK: - Traffic
 
-    private func openURL(_ url: URL) async -> Bool {
-        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            UIApplication.shared.open(url, options: [:]) { ok in cont.resume(returning: ok) }
+    private func trafficSnapshot() async -> [String: Any] {
+        guard connected, let connection = vpnManager?.connection else {
+            return ["ok": true, "download": 0, "upload": 0, "downlink_total": 0, "uplink_total": 0]
         }
-    }
-
-    private func scheduleShadowrocketAutoConnect() {
-        let app = UIApplication.shared
-        let task = app.beginBackgroundTask(withName: "ShadowrocketAutoConnect") { }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            Task { @MainActor in
-                if let connect = URL(string: "shadowrocket://connect") {
-                    _ = await self.openURL(connect)
+        let payload = (try? JSONSerialization.data(withJSONObject: ["command": "traffic"])) ?? Data("{\"command\":\"traffic\"}".utf8)
+        let info = await withCheckedContinuation { (cont: CheckedContinuation<[String: Any], Never>) in
+            let lock = NSLock()
+            var finished = false
+            let finish: ([String: Any]) -> Void = { dict in
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
                 }
-                if task != .invalid {
-                    UIApplication.shared.endBackgroundTask(task)
-                }
+                finished = true
+                lock.unlock()
+                cont.resume(returning: dict)
             }
+            connection.sendProviderMessage(payload) { data in
+                guard let data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    finish([:])
+                    return
+                }
+                finish(obj)
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) { finish([:]) }
+        }
+        return [
+            "ok": true,
+            "download": number(info["downlink"]),
+            "upload": number(info["uplink"]),
+            "downlink_total": number(info["downlinkTotal"]),
+            "uplink_total": number(info["uplinkTotal"])
+        ]
+    }
+
+    private func number(_ v: Any?) -> Double {
+        if let d = v as? Double { return d }
+        if let i = v as? Int { return Double(i) }
+        if let n = v as? NSNumber { return n.doubleValue }
+        return 0
+    }
+
+    // MARK: - Update (非静默，只提示并打开下载页)
+
+    private func isNewer(_ remote: String, than local: String) -> Bool {
+        func parts(_ s: String) -> [Int] {
+            s.split(separator: ".").map { Int($0) ?? 0 }
+        }
+        let a = parts(remote)
+        let b = parts(local)
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    private func checkForUpdate(force: Bool) async -> [String: Any] {
+        if !force && updateChecked { return updateInfo }
+        updateChecked = true
+        guard let url = URL(string: updateManifestURL) else { return ["available": false] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let version = obj["version"] as? String else {
+                return ["available": false]
+            }
+            guard isNewer(version, than: appVersion) else {
+                updateInfo = ["available": false, "version": version]
+                return updateInfo
+            }
+            let info: [String: Any] = [
+                "available": true,
+                "version": version,
+                "url": obj["url"] as? String ?? "",
+                "size": obj["size"] as? Int ?? 0,
+                "notes": obj["notes"] as? [String] ?? []
+            ]
+            updateInfo = info
+            return info
+        } catch {
+            return ["available": false]
         }
     }
 
-    private func externalConnectResult(proxies: [[String: Any]], selectedName: String) async -> [String: Any] {
-        guard let raw = proxies.first(where: { ($0["name"] as? String) == selectedName }),
-              let link = ProxyShareLink.build(raw),
-              let url = URL(string: link) else {
-            return stateJson(ok: false, error: "请先在松果云出海选好节点")
+    private func showUpdateAlertIfNeeded(_ info: [String: Any]) async {
+        guard let version = info["version"] as? String, info["available"] as? Bool == true else { return }
+        guard let presenter = Self.topViewController() else { return }
+        if presenter is UIAlertController { return }
+        let size = number(info["size"])
+        let sizeText = size > 0 ? String(format: "%.1f MB", size / 1048576.0) : ""
+        var lines: [String] = []
+        if let notes = info["notes"] as? [String], !notes.isEmpty {
+            lines.append(contentsOf: notes.map { "• " + $0 })
         }
-        let key = selectedName + "|" + link
-        // 已经把这个节点交给 Shadowrocket 过：直接唤起 Shadowrocket 连接当前节点
-        if externalSyncedKey == key, let connectURL = URL(string: "shadowrocket://connect") {
-            if await openURL(connectURL) {
-                recordHistory()
-                saveState()
-                var res = stateJson(ok: false, error: "已交给 Shadowrocket 连接")
-                res["need_external"] = true
-                res["external_opened"] = true
-                return res
+        if !sizeText.isEmpty { lines.append("安装包大小：" + sizeText) }
+        let alert = UIAlertController(title: "发现新版本 v\(version)", message: lines.joined(separator: "\n"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "立即更新", style: .default) { _ in
+            if let s = info["url"] as? String, let u = URL(string: s) {
+                UIApplication.shared.open(u, options: [:], completionHandler: nil)
             }
-        }
-        var opened = await openURL(url)
-        if !opened,
-           let rocket = URL(string: "shadowrocket://add/\(link.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? link)") {
-            opened = await openURL(rocket)
-        }
-        if opened {
-            externalSyncedKey = key
-            recordHistory()
-            saveState()
-            scheduleShadowrocketAutoConnect()
-            var res = stateJson(ok: false, error: "节点已导入 Shadowrocket，正在连接")
-            res["need_external"] = true
-            res["external_opened"] = true
-            return res
-        }
-        return stateJson(ok: false, error: "当前自签证书不支持系统 VPN，请安装 Shadowrocket 后再试")
+        })
+        alert.addAction(UIAlertAction(title: "稍后", style: .cancel, handler: nil))
+        presenter.present(alert, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
     }
 
     private func connectCurrent() async -> [String: Any] {
         guard let raw = rawProxies.first(where: { ($0["name"] as? String) == selected }) else {
             return stateJson(ok: false, error: "请先选择节点")
-        }
-        if !hasPacketTunnelEntitlement() {
-            return await externalConnectResult(proxies: rawProxies, selectedName: selected)
         }
         do {
             let config = try ConfigBuilder.build(proxies: rawProxies, selected: raw, mode: mode)
@@ -432,8 +467,8 @@ final class AppEngine: ObservableObject {
             return stateJson(ok: true)
         } catch {
             connected = false
-            lastError = error.localizedDescription
-            return stateJson(ok: false, error: "连接失败：" + error.localizedDescription)
+            lastError = friendlyConnectError(error)
+            return stateJson(ok: false, error: "连接失败：" + lastError)
         }
     }
 
@@ -451,11 +486,6 @@ final class AppEngine: ObservableObject {
         rawProxies = savedProxies
         selected = savedSelected
         mode = (rec["_mode"] as? String) == "global" ? "global" : "smart"
-        if !hasPacketTunnelEntitlement() {
-            var res = await externalConnectResult(proxies: savedProxies, selectedName: savedSelected)
-            res["history"] = publicHistory()
-            return res
-        }
         do {
             let config = try ConfigBuilder.build(proxies: savedProxies, selected: raw, mode: mode)
             try await startVPN(config: config)
@@ -468,12 +498,27 @@ final class AppEngine: ObservableObject {
             return res
         } catch {
             connected = false
-            lastError = error.localizedDescription
+            lastError = friendlyConnectError(error)
             saveState()
-            var res = stateJson(ok: false, error: "连接失败：" + error.localizedDescription)
+            var res = stateJson(ok: false, error: "连接失败：" + lastError)
             res["history"] = publicHistory()
             return res
         }
+    }
+
+    private func friendlyConnectError(_ error: Error) -> String {
+        let ns = error as NSError
+        let msg = ns.localizedDescription
+        let lower = msg.lowercased()
+        if ns.domain.contains("NEVPNErrorDomain")
+            || lower.contains("entitlement")
+            || lower.contains("not permitted")
+            || lower.contains("permission")
+            || msg.contains("权限")
+            || msg.contains("证书") {
+            return "当前签名证书不支持系统 VPN（免费 Apple ID 自签无法启用 Network Extension），请使用带 VPN 权限的证书签名"
+        }
+        return msg.isEmpty ? "请检查节点后重试" : msg
     }
 
     private func recordHistory() {
@@ -518,14 +563,8 @@ final class AppEngine: ObservableObject {
         manager.protocolConfiguration = proto
         manager.localizedDescription = "松果云出海"
         manager.isEnabled = true
-        manager.isOnDemandEnabled = keepAlive
-        if keepAlive {
-            let rule = NEOnDemandRuleConnect()
-            rule.interfaceTypeMatch = .any
-            manager.onDemandRules = [rule]
-        } else {
-            manager.onDemandRules = []
-        }
+        manager.isOnDemandEnabled = false
+        manager.onDemandRules = []
         try await saveManager(manager)
         vpnManager = manager
         try await startTunnel(manager: manager, options: ["configContent": config])
@@ -856,114 +895,5 @@ enum ConfigBuilder {
             return t
         }
         return nil
-    }
-}
-// MARK: - Share link builder (handoff to Shadowrocket)
-
-enum ProxyShareLink {
-    private static func enc(_ s: String) -> String {
-        var cs = CharacterSet.urlQueryAllowed
-        cs.remove(charactersIn: "&=+?#;/")
-        return s.addingPercentEncoding(withAllowedCharacters: cs) ?? s
-    }
-
-    private static func str(_ p: [String: Any], _ keys: String...) -> String {
-        for k in keys {
-            if let v = p[k] as? String, !v.isEmpty { return v }
-        }
-        return ""
-    }
-
-    private static func int(_ p: [String: Any], _ keys: String...) -> Int {
-        for k in keys {
-            if let v = p[k] as? Int { return v }
-            if let v = p[k] as? NSNumber { return v.intValue }
-            if let s = p[k] as? String, let v = Int(s) { return v }
-        }
-        return 0
-    }
-
-    private static func bool(_ p: [String: Any], _ key: String) -> Bool {
-        if let v = p[key] as? Bool { return v }
-        if let n = p[key] as? NSNumber { return n.boolValue }
-        return false
-    }
-
-    static func build(_ p: [String: Any]) -> String? {
-        let type = str(p, "type").lowercased()
-        let server = str(p, "server")
-        let port = int(p, "port")
-        guard !server.isEmpty, port > 0 else { return nil }
-        let name = enc(str(p, "name"))
-        let sni = str(p, "sni", "servername")
-        let network = str(p, "network").lowercased()
-        let insecure = bool(p, "skip-cert-verify")
-        let wsOpts = p["ws-opts"] as? [String: Any] ?? [:]
-        let wsHeaders = wsOpts["headers"] as? [String: Any] ?? [:]
-        let host = (wsHeaders["Host"] as? String) ?? (p["host"] as? String) ?? ""
-        let path = (wsOpts["path"] as? String) ?? ""
-        let grpcOpts = p["grpc-opts"] as? [String: Any] ?? [:]
-        let serviceName = grpcOpts["grpc-service-name"] as? String ?? ""
-        let fp = str(p, "client-fingerprint")
-
-        switch type {
-        case "vmess":
-            let net = network.isEmpty ? "tcp" : network
-            var obj: [String: Any] = [
-                "v": "2", "ps": str(p, "name"), "add": server, "port": String(port),
-                "id": str(p, "uuid"), "aid": String(int(p, "alterId", "alterid")),
-                "scy": str(p, "cipher").isEmpty ? "auto" : str(p, "cipher"),
-                "net": net, "type": "none",
-                "host": host, "path": net == "grpc" ? serviceName : path,
-                "tls": bool(p, "tls") ? "tls" : "",
-                "sni": sni, "alpn": "", "fp": fp
-            ]
-            if net == "grpc" { obj["type"] = "gun" }
-            guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
-            return "vmess://" + data.base64EncodedString()
-        case "vless":
-            var q = ["encryption": "none", "security": bool(p, "tls") ? "tls" : "none"]
-            if !sni.isEmpty { q["sni"] = sni }
-            if !fp.isEmpty { q["fp"] = fp }
-            if insecure { q["allowInsecure"] = "1" }
-            if network == "ws" { q["type"] = "ws"; if !path.isEmpty { q["path"] = path }; if !host.isEmpty { q["host"] = host } }
-            if network == "grpc" { q["type"] = "grpc"; q["serviceName"] = serviceName }
-            if let flow = p["flow"] as? String, !flow.isEmpty { q["flow"] = flow }
-            if let reality = p["reality-opts"] as? [String: Any] {
-                q["security"] = "reality"
-                if let pbk = reality["public-key"] as? String { q["pbk"] = pbk }
-                if let sid = reality["short-id"] as? String { q["sid"] = sid }
-            }
-            let query = q.map { "\($0.key)=\(enc($0.value))" }.joined(separator: "&")
-            return "vless://\(enc(str(p, "uuid")))@\(server):\(port)?\(query)#\(name)"
-        case "trojan":
-            var q = ["security": "tls"]
-            if !sni.isEmpty { q["sni"] = sni }
-            if insecure { q["allowInsecure"] = "1" }
-            if !fp.isEmpty { q["fp"] = fp }
-            if network == "ws" { q["type"] = "ws"; if !path.isEmpty { q["path"] = path }; if !host.isEmpty { q["host"] = host } }
-            if network == "grpc" { q["type"] = "grpc"; q["serviceName"] = serviceName }
-            let query = q.map { "\($0.key)=\(enc($0.value))" }.joined(separator: "&")
-            return "trojan://\(enc(str(p, "password")))@\(server):\(port)?\(query)#\(name)"
-        case "ss", "shadowsocks":
-            let raw = str(p, "cipher", "method") + ":" + str(p, "password")
-            let userinfo = Data(raw.utf8).base64EncodedString()
-            return "ss://\(userinfo)@\(server):\(port)#\(name)"
-        case "hysteria2", "hy2":
-            var q: [String: String] = [:]
-            if !sni.isEmpty { q["sni"] = sni }
-            if insecure { q["insecure"] = "1" }
-            let query = q.isEmpty ? "" : "?" + q.map { "\($0.key)=\(enc($0.value))" }.joined(separator: "&")
-            return "hysteria2://\(enc(str(p, "password", "auth")))@\(server):\(port)\(query)#\(name)"
-        case "tuic":
-            var q: [String: String] = [:]
-            if !sni.isEmpty { q["sni"] = sni }
-            if insecure { q["allow_insecure"] = "1" }
-            if let alpn = p["alpn"] as? [String], !alpn.isEmpty { q["alpn"] = alpn.joined(separator: ",") }
-            let query = q.isEmpty ? "" : "?" + q.map { "\($0.key)=\(enc($0.value))" }.joined(separator: "&")
-            return "tuic://\(enc(str(p, "uuid"))):\(enc(str(p, "password")))@\(server):\(port)\(query)#\(name)"
-        default:
-            return nil
-        }
     }
 }

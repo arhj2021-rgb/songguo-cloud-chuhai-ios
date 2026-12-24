@@ -243,40 +243,8 @@
 
   function openFilePicker(mode) {
     ui.currentFileMode = mode || "image";
-    const el = $(mode === "image" ? "file-image" : mode === "qr" ? "file-qr" : "file-open");
+    const el = $(mode === "image" ? "file-image" : "file-open");
     if (el) { el.value = ""; el.click(); }
-  }
-
-  // ------------------------------------------------------------------ 扫码（安卓直接调用摄像头）
-  function applyQrText(text) {
-    const value = String(text || "").trim();
-    if (!value) {
-      showHomeError("二维码内容为空，请换一个二维码");
-      return false;
-    }
-    $("input-text").value = value;
-    clearImage();
-    hideHomeError();
-    toast("已识别二维码");
-    $("input-text").focus();
-    return true;
-  }
-
-  async function startAndroidScan() {
-    if (ui.parsing || ui.scanning) return;
-    ui.scanning = true;
-    try {
-      const res = await bridgeApi("scan_qr");
-      if (res && res.ok) {
-        applyQrText(res.text);
-      } else if (res && res.error && res.error.indexOf("取消") < 0) {
-        showHomeError(res.error);
-      }
-    } catch (err) {
-      showHomeError("打开摄像头失败，请重试");
-    } finally {
-      ui.scanning = false;
-    }
   }
 
   // ------------------------------------------------------------------ 页面切换
@@ -694,14 +662,6 @@
       btn.classList.toggle("active", mode === state.mode);
       btn.disabled = ui.connecting || ui.switching;
     });
-
-    const keep = $("btn-keep");
-    if (keep) {
-      keep.classList.toggle("active", !!state.keepAlive);
-      keep.setAttribute("aria-pressed", state.keepAlive ? "true" : "false");
-      keep.disabled = ui.connecting || ui.switching;
-      keep.title = state.keepAlive ? "关闭常驻后台" : "开启常驻后台";
-    }
   }
 
   // ------------------------------------------------------------------ 节点切换面板
@@ -933,7 +893,7 @@
     orb.classList.toggle("loading", busy);
     orb.disabled = busy;
     if (label) label.textContent = busy ? "解析中" : "开始";
-    [$("btn-paste"), $("btn-image"), $("btn-qr"), $("btn-clear")].forEach((b) => {
+    [$("btn-paste"), $("btn-image"), $("btn-clear")].forEach((b) => {
       if (b) b.disabled = busy;
     });
     $("input-text").disabled = busy;
@@ -1017,12 +977,6 @@
         ui.paused = false;
         resetSpeeds();
         renderPanel();
-      } else if (res && res.need_external && res.external_opened) {
-        applyCoreState(res);
-        ui.paused = false;
-        hidePanelError();
-        renderPanel();
-        toast(res.error || "已交给 Shadowrocket");
       } else {
         showPanelError((res && res.error) || "连接失败，请检查节点后重试");
         renderPanel();
@@ -1055,23 +1009,6 @@
       ui.switching = false;
       showPanelError("模式切换失败，请稍后重试");
       renderPanel();
-    }
-  }
-
-  async function onKeepClick() {
-    if (ui.connecting || ui.switching) return;
-    const next = !state.keepAlive;
-    try {
-      const res = await bridgeApi("set_keep_alive", next);
-      if (res && res.ok) {
-        applyCoreState(res);
-        renderPanel();
-        toast(state.keepAlive ? "已开启常驻后台" : "已关闭常驻后台");
-      } else {
-        toast((res && res.error) || "设置失败，请稍后重试");
-      }
-    } catch (err) {
-      toast("设置失败，请稍后重试");
     }
   }
 
@@ -1111,7 +1048,6 @@
       clearImage();
     });
     $("btn-image").addEventListener("click", () => { if (!ui.parsing) openFilePicker("image"); });
-    $("btn-qr").addEventListener("click", () => { if (!ui.parsing) startAndroidScan(); });
     const historyBtn = $("btn-history");
     if (historyBtn) historyBtn.addEventListener("click", (e) => { e.stopPropagation(); openHistorySheet(); });
     const historyClose = $("history-sheet-close");
@@ -1148,7 +1084,6 @@
     });
 
     $("file-image").addEventListener("change", (e) => handleAnyFile(e.target.files[0], true));
-    $("file-qr").addEventListener("change", (e) => handleAnyFile(e.target.files[0], true));
     $("file-open").addEventListener("change", (e) => handleAnyFile(e.target.files[0], false));
 
     const ta = $("input-text");
@@ -1206,8 +1141,6 @@
     $("btn-connect").addEventListener("click", onConnectClick);
     const latBtn = $("btn-refresh-latency");
     if (latBtn) latBtn.addEventListener("click", () => { refreshLatency(true); });
-    const keepBtn = $("btn-keep");
-    if (keepBtn) keepBtn.addEventListener("click", onKeepClick);
     $("btn-back").addEventListener("click", onBackClick);
     $("node-picker").addEventListener("click", openNodeSheet);
     $("node-sheet-close").addEventListener("click", closeNodeSheet);
@@ -1274,6 +1207,7 @@
     setPage(state.page, false);
     renderPanel();
     loadHistory();
+    setTimeout(() => { bridgeApi("check_update").catch(() => {}); }, 1200);
   }
 
   window.addEventListener("DOMContentLoaded", init);
