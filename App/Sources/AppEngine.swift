@@ -28,6 +28,8 @@ final class AppEngine: ObservableObject {
     private var testing: Bool = false
     private var lastError: String = ""
     private var keepAlive: Bool = true
+    private var lastPage: String = "home"
+    private var externalSyncedKey: String = ""
     private var history: [[String: Any]] = []
     private var vpnManager: NETunnelProviderManager?
 
@@ -50,6 +52,8 @@ final class AppEngine: ObservableObject {
         selected = obj["selected"] as? String ?? ""
         mode = (obj["mode"] as? String) == "global" ? "global" : "smart"
         keepAlive = obj["keep_alive"] as? Bool ?? true
+        lastPage = (obj["last_page"] as? String) == "panel" ? "panel" : "home"
+        externalSyncedKey = obj["external_synced_key"] as? String ?? ""
         history = obj["history"] as? [[String: Any]] ?? []
     }
 
@@ -60,6 +64,8 @@ final class AppEngine: ObservableObject {
             "selected": selected,
             "mode": mode,
             "keep_alive": keepAlive,
+            "last_page": lastPage,
+            "external_synced_key": externalSyncedKey,
             "history": history
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
@@ -103,7 +109,12 @@ final class AppEngine: ObservableObject {
             return ["ok": true, "download": 0, "upload": 0]
         case "set_page":
             let page = args.count > 0 ? (args[0] as? String ?? "home") : "home"
-            return ["ok": true, "page": page]
+            let normalized = page == "panel" ? "panel" : "home"
+            if lastPage != normalized {
+                lastPage = normalized
+                saveState()
+            }
+            return ["ok": true, "page": normalized]
         case "set_keep_alive":
             keepAlive = args.count > 0 ? (args[0] as? Bool ?? true) : true
             saveState()
@@ -180,6 +191,8 @@ final class AppEngine: ObservableObject {
             "testing": testing,
             "last_error": lastError,
             "keep_alive": keepAlive,
+            "last_page": lastPage,
+            "external_mode": !hasPacketTunnelEntitlement(),
             "total": nodes.count,
             "reachable": nodes.filter { ($0["latency"] as? Int ?? 0) > 0 }.count
         ]
@@ -214,6 +227,8 @@ final class AppEngine: ObservableObject {
             } else {
                 selected = nodes.first?["name"] as? String ?? ""
             }
+            lastPage = "panel"
+            externalSyncedKey = ""
             saveState()
             return stateJson(ok: true)
         } catch {
@@ -343,30 +358,56 @@ final class AppEngine: ObservableObject {
         return text.contains("com.apple.developer.networking.networkextension")
     }
 
-    private func openExternal(proxies: [[String: Any]], selectedName: String) async -> Bool {
-        guard let raw = proxies.first(where: { ($0["name"] as? String) == selectedName }),
-              let link = ProxyShareLink.build(raw),
-              let url = URL(string: link) else {
-            return false
-        }
-        let opened = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+    private func openURL(_ url: URL) async -> Bool {
+        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
             UIApplication.shared.open(url, options: [:]) { ok in cont.resume(returning: ok) }
         }
-        if opened { return true }
-        if let rocket = URL(string: "shadowrocket://add/\(link.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? link)") {
-            return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-                UIApplication.shared.open(rocket, options: [:]) { ok in cont.resume(returning: ok) }
+    }
+
+    private func scheduleShadowrocketAutoConnect() {
+        let app = UIApplication.shared
+        let task = app.beginBackgroundTask(withName: "ShadowrocketAutoConnect") { }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            Task { @MainActor in
+                if let connect = URL(string: "shadowrocket://connect") {
+                    _ = await self.openURL(connect)
+                }
+                if task != .invalid {
+                    UIApplication.shared.endBackgroundTask(task)
+                }
             }
         }
-        return false
     }
 
     private func externalConnectResult(proxies: [[String: Any]], selectedName: String) async -> [String: Any] {
-        let opened = await openExternal(proxies: proxies, selectedName: selectedName)
+        guard let raw = proxies.first(where: { ($0["name"] as? String) == selectedName }),
+              let link = ProxyShareLink.build(raw),
+              let url = URL(string: link) else {
+            return stateJson(ok: false, error: "请先在松果云出海选好节点")
+        }
+        let key = selectedName + "|" + link
+        // 已经把这个节点交给 Shadowrocket 过：直接唤起 Shadowrocket 连接当前节点
+        if externalSyncedKey == key, let connectURL = URL(string: "shadowrocket://connect") {
+            if await openURL(connectURL) {
+                recordHistory()
+                saveState()
+                var res = stateJson(ok: false, error: "已交给 Shadowrocket 连接")
+                res["need_external"] = true
+                res["external_opened"] = true
+                return res
+            }
+        }
+        var opened = await openURL(url)
+        if !opened,
+           let rocket = URL(string: "shadowrocket://add/\(link.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? link)") {
+            opened = await openURL(rocket)
+        }
         if opened {
+            externalSyncedKey = key
             recordHistory()
             saveState()
-            var res = stateJson(ok: false, error: "当前自签证书不支持系统 VPN，已用 Shadowrocket 打开节点")
+            scheduleShadowrocketAutoConnect()
+            var res = stateJson(ok: false, error: "节点已导入 Shadowrocket，正在连接")
             res["need_external"] = true
             res["external_opened"] = true
             return res

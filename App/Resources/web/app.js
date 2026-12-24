@@ -64,7 +64,8 @@
     total: 0,
     reachable: 0,
     keepAlive: false,
-    coreRunning: false
+    coreRunning: false,
+    externalMode: false
   };
 
   const LATENCY_REFRESH_MS = 60000;
@@ -124,6 +125,7 @@
     if (typeof res.reachable === "number") { state.reachable = res.reachable; ui.tested = true; }
     if (typeof res.keep_alive === "boolean") state.keepAlive = res.keep_alive;
     if (typeof res.core_running === "boolean") state.coreRunning = res.core_running;
+    if (typeof res.external_mode === "boolean") state.externalMode = res.external_mode;
   }
 
   // ------------------------------------------------------------------ 图片与文件
@@ -1015,6 +1017,12 @@
         ui.paused = false;
         resetSpeeds();
         renderPanel();
+      } else if (res && res.need_external && res.external_opened) {
+        applyCoreState(res);
+        ui.paused = false;
+        hidePanelError();
+        renderPanel();
+        toast(res.error || "已交给 Shadowrocket");
       } else {
         showPanelError((res && res.error) || "连接失败，请检查节点后重试");
         renderPanel();
@@ -1252,16 +1260,17 @@
       showHomeError("界面初始化失败，请关闭后重新打开松果云出海");
       return;
     }
-    let bootConnected = false;
+    let bootPage = "home";
     try {
       const res = await bridgeApi("bootstrap");
       if (res) {
         applyCoreState(res);
-        bootConnected = !!(res.connected && state.nodes.length);
+        const hasNodes = state.nodes.length > 0;
+        if (hasNodes && (res.connected || res.last_page === "panel")) bootPage = "panel";
       }
     } catch (err) { /* ignore */ }
     ui.ready = true;
-    state.page = bootConnected ? "panel" : "home";
+    state.page = bootPage;
     setPage(state.page, false);
     renderPanel();
     loadHistory();
