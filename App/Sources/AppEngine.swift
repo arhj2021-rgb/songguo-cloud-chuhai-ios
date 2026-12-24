@@ -332,7 +332,7 @@ final class AppEngine: ObservableObject {
     // MARK: - Traffic
 
     private func trafficSnapshot() async -> [String: Any] {
-        guard connected, let connection = vpnManager?.connection else {
+        guard connected, let connection = vpnManager?.connection as? NETunnelProviderSession else {
             return ["ok": true, "download": 0, "upload": 0, "downlink_total": 0, "uplink_total": 0]
         }
         let payload = (try? JSONSerialization.data(withJSONObject: ["command": "traffic"])) ?? Data("{\"command\":\"traffic\"}".utf8)
