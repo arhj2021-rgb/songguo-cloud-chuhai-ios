@@ -183,6 +183,10 @@ final class APIClient {
             if let err = obj["error"] as? String, !err.isEmpty {
                 throw APIError(err)
             }
+            if let errObj = obj["error"] as? [String: Any],
+               let msg = errObj["message"] as? String, !msg.isEmpty {
+                throw APIError(msg)
+            }
             if let msg = obj["message"] as? String, !msg.isEmpty {
                 throw APIError(msg)
             }
@@ -232,12 +236,51 @@ final class APIClient {
         return (rawDevices.map { CloudDevice.from($0) }, rawPlaces.map { CloudPlace.from($0) })
     }
 
-    /// 从云端账号取回 Windows 首次配对上传的 rppairing.plist 备份。
-    func fetchPairingBackup() async throws -> Data? {
-        let obj = try await request("GET", "/bridge/pairing")
+    /// 按本机配对文件哈希（自证）或云端设备 UDID 取回配对备份；不传参数时仅兼容旧版返回账号最新一份。
+    func fetchPairingBackup(udid: String = "", sha256: String = "") async throws -> (data: Data?, udid: String) {
+        var path = "/bridge/pairing"
+        if !sha256.isEmpty {
+            let v = sha256.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sha256
+            path += "?pairing_sha256=\(v)"
+        } else if !udid.isEmpty {
+            let v = udid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? udid
+            path += "?device_udid=\(v)"
+        }
+        let obj = try await request("GET", path)
         guard let pairing = obj["pairing"] as? [String: Any],
-              let b64 = pairing["plist_b64"] as? String, !b64.isEmpty else { return nil }
-        return Data(base64Encoded: b64)
+              let b64 = pairing["plist_b64"] as? String, !b64.isEmpty,
+              let data = Data(base64Encoded: b64) else { return (nil, "") }
+        return (data, (pairing["udid"] as? String) ?? "")
+    }
+
+    /// 账号下已同步的 iPhone 配对摘要（只返回 UDID/名称等，不含配对私钥）。
+    func fetchPairingUDIDs() async throws -> [String] {
+        let obj = try await request("GET", "/bridge/pairings")
+        let raw = (obj["pairings"] as? [[String: Any]]) ?? []
+        return raw.compactMap { $0["udid"] as? String }.filter { !$0.isEmpty }
+    }
+
+    /// iOS 一对一上报本机状态：云端按配对哈希只匹配这一台 iPhone。
+    func iosHeartbeat(pairingSHA256: String, name: String, ios: String,
+                      position: [Double]?, isSimulating: Bool,
+                      linkWarm: Bool) async throws -> (device: CloudDevice, udid: String) {
+        var body: [String: Any] = [
+            "pairing_sha256": pairingSHA256,
+            "name": name,
+            "model": "",
+            "ios": ios,
+            "is_simulating": isSimulating,
+            "link_warm": linkWarm,
+        ]
+        if let p = position, p.count >= 2 {
+            body["position"] = p
+        } else {
+            body["position"] = NSNull()
+        }
+        let obj = try await request("POST", "/ios/heartbeat", body: body)
+        let d = (obj["device"] as? [String: Any]) ?? [:]
+        let p = (obj["pairing"] as? [String: Any]) ?? [:]
+        return (CloudDevice.from(d), (p["udid"] as? String) ?? "")
     }
 
     func setLocation(deviceID: String, lat: Double, lon: Double) async throws {

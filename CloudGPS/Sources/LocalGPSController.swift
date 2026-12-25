@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import IDevice
 import Network
+import Security
 
 /// 本机自签控制端：通过 Clash Mi 的 TUN 回环（loopback-address: 10.7.0.1）
 /// 连接 iOS 本机的 remotepairingd（10.7.0.1:49152），挂载 DDI 后走 DVT LocationSimulation
@@ -66,6 +67,46 @@ final class LocalGPSController: @unchecked Sendable {
     var hasPairingFile: Bool {
         let fm = FileManager.default
         return fm.fileExists(atPath: supportPairingURL.path) || fm.fileExists(atPath: documentsPairingURL.path)
+    }
+
+    /// 本机配对文件的 SHA-256：用作云端一对一匹配凭证（不暴露私钥也无需硬件 UDID）。
+    var pairingSHA256: String? {
+        guard let data = try? loadPairing(), !data.isEmpty else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 记住本机对应的云端 UDID（Keychain 跨 App 重装保留，便于重装后精确恢复自己的配对）。
+    var storedDeviceUDID: String {
+        get { keychainRead("paired_udid") }
+        set {
+            let v = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.isEmpty { keychainDelete("paired_udid") } else { keychainWrite("paired_udid", v) }
+        }
+    }
+
+    private let keychainService = "com.songguo.cloudgps.pairing"
+    private func keychainQuery(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: keychainService,
+         kSecAttrAccount as String: account]
+    }
+    private func keychainRead(_ account: String) -> String {
+        var q = keychainQuery(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+    private func keychainWrite(_ account: String, _ value: String) {
+        keychainDelete(account)
+        var q = keychainQuery(account)
+        q[kSecValueData as String] = Data(value.utf8)
+        _ = SecItemAdd(q as CFDictionary, nil)
+    }
+    private func keychainDelete(_ account: String) {
+        _ = SecItemDelete(keychainQuery(account) as CFDictionary)
     }
 
     /// Windows 首次配对时把 rppairing.plist 推进 App 的 Documents，这里自动收编到 Application Support。

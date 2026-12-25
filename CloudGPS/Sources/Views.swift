@@ -187,7 +187,7 @@ struct LoginView: View {
                 VStack(alignment: .leading, spacing: 13) {
                     Text("登录松果账号")
                         .font(.system(size: 17, weight: .semibold))
-                    Text("登录后可同步设备与收藏；本机定位由自签辅助端经 Clash Mi / Karing 回环直接执行，Windows 只负责首次配对。")
+                    Text("登录后可同步收藏，并让这台 iPhone 与云端账号一对一匹配；iOS 端只控制本机，不显示也不控制其他 iPhone。")
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)
@@ -615,26 +615,22 @@ struct MapBottomPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Button(action: onDevices) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "iphone")
-                            .font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 5) {
+                    Image(systemName: "iphone")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(model.localMode ? .sgTeal : .sgMuted)
+                    Text(model.localMode ? "本机 iPhone" : "本机未配对")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.sgInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    if model.localMode && model.cloudSelfMatched {
+                        Image(systemName: "checkmark.icloud.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundColor(.sgTeal)
-                        Text(model.selectedDevice?.displayName ?? "选择 iPhone")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.sgInk)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(.sgMuted)
                     }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .contentShape(Rectangle())
-                .accessibilityLabel("切换 iPhone")
+                .padding(.vertical, 4)
 
                 Spacer(minLength: 2)
 
@@ -741,36 +737,32 @@ struct DevicePickerSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
                 HStack {
-                    Text("选择 iPhone")
+                    Text("本机一对一专属")
                         .font(.system(size: 19, weight: .bold))
                     Spacer()
                     Button("关闭") { dismiss() }
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(.sgTeal)
                 }
-                if model.devices.isEmpty {
-                    Text("还没有设备。请先在电脑上运行 Windows 首次配对工具并登录同一账号，用 USB 连接 iPhone 完成首次配对；之后手机即可独立控制定位。")
+                if let d = model.selectedDevice {
+                    DeviceRowCard(device: d, selected: true)
+                } else {
+                    Text("本机还没有配对文件。请用 Windows 配对工具通过 USB 给这台 iPhone 写入；之后本机只与云端匹配这一台，不显示也不能控制账号下的其他 iPhone。")
                         .font(.system(size: 13))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)
                         .padding(.vertical, 8)
-                } else {
-                    ForEach(model.devices) { device in
-                        Button {
-                            model.selectDevice(device)
-                            dismiss()
-                        } label: {
-                            DeviceRowCard(device: device, selected: model.selectedID == device.id)
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
+                Text("iOS 端是一对一辅助端：只显示本机状态，不提供其他 iPhone 的切换或远程控制。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.sgMuted)
+                    .lineSpacing(3)
                 Button {
                     Task { await model.refresh(silent: false) }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.clockwise")
-                        Text("刷新设备列表")
+                        Text("刷新本机状态")
                     }
                 }
                 .buttonStyle(SGSecondaryButtonStyle())
@@ -846,6 +838,27 @@ struct AccountSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
+    private var selfSyncText: String {
+        if !model.loggedIn { return "未登录松果账号（本机控制不受影响）" }
+        if model.cloudSelfMatched { return "已与云端一对一匹配 · 在线" }
+        if !model.cloudSyncError.isEmpty { return "未匹配云端：\(model.cloudSyncError)" }
+        return "正在匹配云端本机…"
+    }
+
+    private var selfSyncColor: Color {
+        if !model.loggedIn { return .sgMuted }
+        if model.cloudSelfMatched { return .sgOk }
+        if !model.cloudSyncError.isEmpty { return .sgErr }
+        return .sgMuted
+    }
+
+    private var selfSyncIcon: String {
+        if !model.loggedIn { return "icloud.slash" }
+        if model.cloudSelfMatched { return "checkmark.icloud.fill" }
+        if !model.cloudSyncError.isEmpty { return "exclamationmark.icloud.fill" }
+        return "icloud"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -893,7 +906,41 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("本机已配对时，由 Clash Mi 或 Karing 的松果回环配置（loopback-address: 10.7.0.1）+ 自签辅助端直接修改整机定位；Windows 只负责首次配对。首次建立本机通道需连接任意 Wi‑Fi 一次，建好后断 Wi‑Fi 走 5G 仍可继续控制。")
+                if model.localMode {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("本机一对一云端同步")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(.sgMuted)
+                        HStack(spacing: 6) {
+                            Image(systemName: selfSyncIcon)
+                                .foregroundColor(selfSyncColor)
+                            Text(selfSyncText)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(selfSyncColor)
+                                .lineLimit(2)
+                        }
+                        if !model.cloudSelfUDID.isEmpty {
+                            let tail = String(model.cloudSelfUDID.suffix(6))
+                            let name = model.cloudSelfName.isEmpty ? "本机 iPhone" : model.cloudSelfName
+                            Text("云端只匹配这一台：\(name) · UDID 尾号 \(tail)")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.sgMuted)
+                        }
+                        if let t = model.cloudSelfLastSync {
+                            HStack(spacing: 4) {
+                                Text("最近同步")
+                                Text(t, style: .time)
+                            }
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.sgMuted)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(13)
+                    .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
+                }
+
+                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 Clash Mi 或 Karing 的松果回环配置（loopback-address: 10.7.0.1）+ 自签辅助端直接修改；首次建立本机通道需连接任意 Wi‑Fi 一次，建好后断 Wi‑Fi 走 5G 仍可继续控制。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)

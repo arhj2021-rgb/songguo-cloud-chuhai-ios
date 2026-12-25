@@ -141,6 +141,19 @@ final class AppModel: ObservableObject {
     @Published var diagnosticsRunning: Bool = false
     @Published var localLinkWarm: Bool = false
 
+    // iOS 端只与云端一对一匹配本机，不列出/不控制账号下的其他 iPhone。
+    @Published var cloudSelfMatched: Bool = false
+    @Published var cloudSelfDeviceID: String = ""
+    @Published var cloudSelfName: String = ""
+    @Published var cloudSelfUDID: String = ""
+    @Published var cloudSelfModel: String = ""
+    @Published var cloudSelfIOS: String = ""
+    @Published var cloudSelfOnline: Bool = false
+    @Published var cloudSelfLastSync: Date?
+    @Published var cloudSyncError: String = ""
+
+    private var lastHeartbeatAt: Date?
+    private var lastPairingRestoreAttempt: Date?
     private var targetEdited: Bool = false
     private var pollTask: Task<Void, Never>?
 
@@ -152,8 +165,8 @@ final class AppModel: ObservableObject {
                 id: "local-iphone",
                 name: "本机 iPhone",
                 model: "自签辅助端",
-                ios: "",
-                udid: "",
+                ios: UIDevice.current.systemVersion,
+                udid: cloudSelfUDID,
                 online: true,
                 pending: false,
                 pendingAction: "",
@@ -165,8 +178,8 @@ final class AppModel: ObservableObject {
                 bridgeOnline: true
             )
         }
-        guard let sid = selectedID else { return nil }
-        return devices.first { $0.id == sid }
+        // iOS 端不提供云端设备切换：没有本机配对时返回空，只能由本机自签通道控制。
+        return nil
     }
 
     var targetCoordinate: CLLocationCoordinate2D? {
@@ -224,6 +237,8 @@ final class AppModel: ObservableObject {
         if LocalGPSController.shared.hasPairingFile {
             localMode = true
         }
+        let savedUDID = LocalGPSController.shared.storedDeviceUDID
+        if !savedUDID.isEmpty { cloudSelfUDID = savedUDID }
         loggedIn = APIClient.shared.isLoggedIn
     }
 
@@ -232,9 +247,10 @@ final class AppModel: ObservableObject {
         noticeMessage = ""
         localMode = true
         selectedID = nil
+        devices = []
         targetEdited = false
         if !hasLocalPairing {
-            noticeMessage = "还没有配对文件：请先用 Windows 首次配对工具完成首次配对，或点「立即刷新设备与收藏」从云端恢复"
+            noticeMessage = "还没有配对文件：请先用 Windows 配对工具给这台 iPhone 写入配对文件，再点「立即刷新设备与收藏」"
         } else {
             noticeMessage = "本机已配对，直接在手机上控制定位"
         }
@@ -254,6 +270,7 @@ final class AppModel: ObservableObject {
             noticeMessage = "本机链路测试全部通过"
         }
         diagnosticsRunning = false
+        await syncCloudSelf(force: true)
     }
 
     func startPolling() {
@@ -306,6 +323,11 @@ final class AppModel: ObservableObject {
         searchQuery = ""
         searchHits = []
         isLocked = false
+        cloudSelfMatched = false
+        cloudSelfOnline = false
+        cloudSelfLastSync = nil
+        cloudSyncError = ""
+        lastHeartbeatAt = nil
     }
 
     func refresh(silent: Bool) async {
@@ -315,36 +337,17 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            let (ds, ps) = try await APIClient.shared.fetchDevices()
-            devices = ds
+            // iOS 端只取收藏；账号下的其他 iPhone 不进入本机设备列表，更不能被本机控制。
+            let (_, ps) = try await APIClient.shared.fetchDevices()
             cloudPlaces = ps
             lastUpdated = Date()
-            if !LocalGPSController.shared.hasPairingFile && !silent {
-                if let data = try? await APIClient.shared.fetchPairingBackup(),
-                   !data.isEmpty,
-                   LocalGPSController.shared.importPairingData(data) {
-                    localMode = true
-                    noticeMessage = "已从云端恢复首次配对文件"
-                }
+            if !LocalGPSController.shared.hasPairingFile {
+                await restoreOwnPairingIfNeeded()
             }
-
-            var selectionChanged = false
-            if let sid = selectedID, ds.contains(where: { $0.id == sid }) {
-                // 保持当前设备
-            } else {
-                let previous = selectedID
-                selectedID = ds.first?.id
-                selectionChanged = previous != selectedID
-                if selectionChanged {
-                    targetEdited = false
-                    targetLat = nil
-                    targetLon = nil
-                    targetName = ""
-                    latText = ""
-                    lonText = ""
-                }
+            if localMode {
+                await syncCloudSelf(force: false)
+                syncTargetFromDeviceIfNeeded(center: false)
             }
-            syncTargetFromDeviceIfNeeded(center: selectionChanged)
             if !silent || errorMessage.hasPrefix("连不上云端") {
                 errorMessage = ""
             }
@@ -356,6 +359,76 @@ final class AppModel: ObservableObject {
             } else if !silent {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    /// 重装后只恢复「本机」的配对：优先用 Keychain 记住的 UDID；没记住时只有账号里恰好一台才恢复，
+    /// 多台且无法确认本机身份时绝不随便拿别的 iPhone 配对，也不在 iOS 端显示其他设备。
+    private func restoreOwnPairingIfNeeded() async {
+        if LocalGPSController.shared.hasPairingFile { return }
+        if let t = lastPairingRestoreAttempt, Date().timeIntervalSince(t) < 10 { return }
+        lastPairingRestoreAttempt = Date()
+        do {
+            var targetUDID = LocalGPSController.shared.storedDeviceUDID
+            if targetUDID.isEmpty {
+                let udids = try await APIClient.shared.fetchPairingUDIDs()
+                if udids.count == 1 {
+                    targetUDID = udids[0]
+                } else if udids.count > 1 {
+                    cloudSelfMatched = false
+                    cloudSyncError = "本机还没配对：请用 Windows 配对工具给这台 iPhone 写入配对文件（iOS 端只一对一匹配本机，不会读取或控制其他 iPhone）"
+                    return
+                }
+            }
+            guard !targetUDID.isEmpty else { return }
+            let (data, udid) = try await APIClient.shared.fetchPairingBackup(udid: targetUDID)
+            guard let data, LocalGPSController.shared.importPairingData(data) else { return }
+            let realUDID = udid.isEmpty ? targetUDID : udid
+            LocalGPSController.shared.storedDeviceUDID = realUDID
+            cloudSelfUDID = realUDID
+            cloudSelfMatched = false
+            localMode = true
+            selectedID = nil
+            noticeMessage = "已从云端恢复本机配对"
+        } catch {
+            cloudSyncError = error.localizedDescription
+        }
+    }
+
+    /// iOS 端一对一同步：用本机配对文件哈希证明身份，只更新云端里这一台 iPhone 的状态与位置。
+    func syncCloudSelf(force: Bool = false) async {
+        guard localMode, APIClient.shared.isLoggedIn else { return }
+        if !force, let t = lastHeartbeatAt, Date().timeIntervalSince(t) < 8 { return }
+        guard let sha = LocalGPSController.shared.pairingSHA256 else { return }
+        lastHeartbeatAt = Date()
+        var pos: [Double]?
+        if localSimulating, let lat = localLat, let lon = localLon { pos = [lat, lon] }
+        do {
+            let res = try await APIClient.shared.iosHeartbeat(
+                pairingSHA256: sha,
+                name: UIDevice.current.name,
+                ios: UIDevice.current.systemVersion,
+                position: pos,
+                isSimulating: localSimulating,
+                linkWarm: LocalGPSController.shared.hasOpenLink)
+            cloudSelfMatched = true
+            cloudSelfDeviceID = res.device.id
+            cloudSelfName = res.device.displayName
+            cloudSelfModel = res.device.model
+            cloudSelfIOS = res.device.ios
+            cloudSelfOnline = res.device.online
+            cloudSelfLastSync = Date()
+            cloudSyncError = ""
+            if !res.udid.isEmpty {
+                cloudSelfUDID = res.udid
+                LocalGPSController.shared.storedDeviceUDID = res.udid
+            }
+        } catch {
+            let msg = error.localizedDescription
+            if msg.contains("没有匹配") || msg.contains("配对记录") || msg.contains("未配对") {
+                cloudSelfMatched = false
+            }
+            cloudSyncError = msg
         }
     }
 
@@ -385,15 +458,8 @@ final class AppModel: ObservableObject {
     }
 
     func selectDevice(_ device: CloudDevice) {
-        selectedID = device.id
-        targetEdited = false
-        searchHits = []
-        noticeMessage = ""
-        errorMessage = ""
-        targetLat = nil
-        targetLon = nil
-        targetName = ""
-        syncTargetFromDeviceIfNeeded(center: true)
+        // iOS 端一对一专属：不切换到账号下的其他 iPhone。
+        guard !localMode else { return }
     }
 
     func centerMap(lat: Double, lon: Double, span: Double = 0.06) {
@@ -573,6 +639,7 @@ final class AppModel: ObservableObject {
                 persistSimState()
                 localLinkWarm = LocalGPSController.shared.hasOpenLink
                 noticeMessage = "已把本机定位改到「\(title)」，已自动锁定"
+                await syncCloudSelf(force: true)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -615,6 +682,7 @@ final class AppModel: ObservableObject {
                 clearPersistedSimState()
                 localLinkWarm = LocalGPSController.shared.hasOpenLink
                 noticeMessage = "已恢复本机真实定位"
+                await syncCloudSelf(force: true)
             } catch {
                 errorMessage = error.localizedDescription
             }
