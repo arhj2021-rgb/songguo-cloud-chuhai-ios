@@ -233,7 +233,7 @@ final class AppModel: ObservableObject {
         selectedID = nil
         targetEdited = false
         if !hasLocalPairing {
-            noticeMessage = "还没有配对文件：请先用 Windows 桌面桥完成首次配对"
+            noticeMessage = "还没有配对文件：请先用 Windows 首次配对工具完成首次配对，或点「立即刷新设备与收藏」从云端恢复"
         } else {
             noticeMessage = "本机已配对，直接在手机上控制定位"
         }
@@ -317,6 +317,14 @@ final class AppModel: ObservableObject {
             devices = ds
             cloudPlaces = ps
             lastUpdated = Date()
+            if !LocalGPSController.shared.hasPairingFile && !silent {
+                if let maybe = try? await APIClient.shared.fetchPairingBackup(),
+                   let data = maybe, !data.isEmpty,
+                   LocalGPSController.shared.importPairingData(data) {
+                    localMode = true
+                    noticeMessage = "已从云端恢复首次配对文件"
+                }
+            }
 
             var selectionChanged = false
             if let sid = selectedID, ds.contains(where: { $0.id == sid }) {

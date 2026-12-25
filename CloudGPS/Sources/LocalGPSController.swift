@@ -76,11 +76,27 @@ final class LocalGPSController: @unchecked Sendable {
         }
     }
 
+    /// 从云端备份恢复配对文件（App 重装后无需再找 Windows）。
+    @discardableResult
+    func importPairingData(_ data: Data) -> Bool {
+        guard !data.isEmpty else { return false }
+        do {
+            try data.write(to: supportPairingURL, options: .atomic)
+            try? fmSetPermissions(supportPairingURL)
+            try? data.write(to: documentsPairingURL, options: .atomic)
+            return true
+        } catch { return false }
+    }
+
+    private func fmSetPermissions(_ url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
     private func loadPairing() throws -> Data {
         _ = adoptPairingFileIfNeeded()
         if let data = try? Data(contentsOf: supportPairingURL), !data.isEmpty { return data }
         if let data = try? Data(contentsOf: documentsPairingURL), !data.isEmpty { return data }
-        throw LocalGPSError(step: "读取配对文件", message: "还没有 rppairing.plist，请先用 Windows 桌面桥完成首次配对")
+        throw LocalGPSError(step: "读取配对文件", message: "还没有 rppairing.plist，请先用 Windows 首次配对工具完成首次配对")
     }
 
     // MARK: - TCP probe

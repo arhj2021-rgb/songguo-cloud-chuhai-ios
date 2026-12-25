@@ -154,9 +154,9 @@ struct LoginView: View {
                             .foregroundColor(.white)
                     }
                     .shadow(color: Color.sgTeal.opacity(0.28), radius: 14, x: 0, y: 8)
-                    Text("松果云GPS")
+                    Text("松果网络 iOS 自签版")
                         .font(.system(size: 26, weight: .bold))
-                    Text("云端主控 · 本机自签辅助端")
+                    Text("本机自签版 · 一对一单控")
                         .font(.system(size: 13))
                         .foregroundColor(.sgMuted)
                 }
@@ -339,7 +339,7 @@ struct MapTopBar: View {
                     .foregroundColor(.white)
             }
             VStack(alignment: .leading, spacing: 0) {
-                Text("松果云GPS")
+                Text("松果网络 iOS 自签版")
                     .font(.system(size: 15, weight: .bold))
                 Text(model.userRole.isEmpty ? "iPhone 辅助端" : "\(model.userRole.uppercased()) · iPhone 辅助端")
                     .font(.system(size: 9.5, weight: .medium))
@@ -749,7 +749,7 @@ struct DevicePickerSheet: View {
                         .foregroundColor(.sgTeal)
                 }
                 if model.devices.isEmpty {
-                    Text("还没有设备。请在电脑上运行「松果云GPS桥接」并登录同一账号，用 USB 连接 iPhone 后会自动出现在这里。")
+                    Text("还没有设备。请先在电脑上运行 Windows 首次配对工具并登录同一账号，用 USB 连接 iPhone 完成首次配对；之后手机即可独立控制定位。")
                         .font(.system(size: 13))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)

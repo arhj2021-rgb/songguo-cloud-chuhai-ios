@@ -314,7 +314,7 @@ final class PlaceSearchService {
         guard let url = components?.url else { return [] }
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
-        request.setValue("SongguoCloudGPS-iOS/2.1.0 (local app)", forHTTPHeaderField: "User-Agent")
+        request.setValue("SongguoNetworkiOS/2.2.3 (local app)", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {

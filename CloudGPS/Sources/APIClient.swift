@@ -232,6 +232,14 @@ final class APIClient {
         return (rawDevices.map { CloudDevice.from($0) }, rawPlaces.map { CloudPlace.from($0) })
     }
 
+    /// 从云端账号取回 Windows 首次配对上传的 rppairing.plist 备份。
+    func fetchPairingBackup() async throws -> Data? {
+        let obj = try await request("GET", "/bridge/pairing")
+        guard let pairing = obj["pairing"] as? [String: Any],
+              let b64 = pairing["plist_b64"] as? String, !b64.isEmpty else { return nil }
+        return Data(base64Encoded: b64)
+    }
+
     func setLocation(deviceID: String, lat: Double, lon: Double) async throws {
         let enc = deviceID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceID
         _ = try await request("POST", "/devices/\(enc)/set", body: ["lat": lat, "lon": lon])
