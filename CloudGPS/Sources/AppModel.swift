@@ -318,8 +318,8 @@ final class AppModel: ObservableObject {
             cloudPlaces = ps
             lastUpdated = Date()
             if !LocalGPSController.shared.hasPairingFile && !silent {
-                if let maybe = try? await APIClient.shared.fetchPairingBackup(),
-                   let data = maybe, !data.isEmpty,
+                if let data = try? await APIClient.shared.fetchPairingBackup(),
+                   !data.isEmpty,
                    LocalGPSController.shared.importPairingData(data) {
                     localMode = true
                     noticeMessage = "已从云端恢复首次配对文件"
