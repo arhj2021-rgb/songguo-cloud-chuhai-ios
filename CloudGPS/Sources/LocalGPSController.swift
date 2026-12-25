@@ -157,10 +157,11 @@ final class LocalGPSController: @unchecked Sendable {
                 lines.append(contentsOf: try await diagnoseSteps())
                 return lines.joined(separator: "\n")
             } catch {
-                // 旧通道可能已失效；如果此刻能连上回环（有 Wi‑Fi），自动重建一次
-                resetLink()
-                let (ok, msg) = await probeLoopback()
+                // 旧 DVT 通道可能已失效；只有当前确实能新建回环连接（例如已切回 Wi‑Fi）时才重建整条隧道。
+                // 5G 下新 TCP 本来就会被 iOS 拒绝，不能因此把还活着的 RPPairing 长连接关掉。
+                let (ok, _) = await probeLoopback()
                 if ok {
+                    resetLink()
                     lines = ["✅ 旧通道已失效，已重新建立回环连接"]
                     do {
                         lines.append(contentsOf: try await diagnoseSteps())
@@ -203,24 +204,24 @@ final class LocalGPSController: @unchecked Sendable {
             try await mountDDI(from: dir, method: method)
             lines.append("✅ DDI 安装完成")
         }
-        try await openLocationIfNeeded()
+        // 真正重开一次 DVT 定位通道，不能只看 location != nil：
+        // 切到蜂窝或 App 进过后台后，旧 DVT 通道可能已经没响应，但 RPPairing 主线仍然活着。
+        try await reopenLocation()
         lines.append("✅ 定位服务已就绪")
         return lines
     }
 
     func setLocation(latitude: Double, longitude: Double) async throws {
-        let reused = hasOpenLink
         do {
             try await setLocationFlow(latitude: latitude, longitude: longitude)
         } catch {
-            if reused {
+            // 5G 下不能靠新 TCP 探测判断通道死活，失败时保留现有 RPPairing 长连接；
+            // 只有当前确实能新建回环连接（例如切回 Wi‑Fi）时才整条重建再试。
+            let (ok, _) = await probeLoopback()
+            if ok {
                 resetLink()
-                let (ok, _) = await probeLoopback()
-                if ok {
-                    try await setLocationFlow(latitude: latitude, longitude: longitude)
-                    return
-                }
-                throw LocalGPSError(step: "本机通道已断开", message: "请先连接任意 Wi‑Fi 一次重建通道；建好后关 Wi‑Fi 走 5G 仍可继续使用")
+                try await setLocationFlow(latitude: latitude, longitude: longitude)
+                return
             }
             throw error
         }
@@ -238,25 +239,21 @@ final class LocalGPSController: @unchecked Sendable {
             let dir = try await prepareDDI(method: method)
             try await mountDDI(from: dir, method: method)
         }
-        try await openLocationIfNeeded()
+        try await reopenLocation()
         try await setLocationLocked(latitude: latitude, longitude: longitude)
     }
 
     func restoreRealLocation() async throws {
         // App 被划掉重开后内存里的连接为空，但系统定位仍是模拟态；必须重新走一遍
         // 回环 → 配对 → DDI → 定位服务，再 clear，不能因为 location == nil 就直接返回。
-        let reused = hasOpenLink
         do {
             try await restoreRealLocationFlow()
         } catch {
-            if reused {
+            let (ok, _) = await probeLoopback()
+            if ok {
                 resetLink()
-                let (ok, _) = await probeLoopback()
-                if ok {
-                    try await restoreRealLocationFlow()
-                    return
-                }
-                throw LocalGPSError(step: "本机通道已断开", message: "请先连接任意 Wi‑Fi 一次重建通道；建好后关 Wi‑Fi 走 5G 仍可继续使用")
+                try await restoreRealLocationFlow()
+                return
             }
             throw error
         }
@@ -274,7 +271,7 @@ final class LocalGPSController: @unchecked Sendable {
             let dir = try await prepareDDI(method: method)
             try await mountDDI(from: dir, method: method)
         }
-        try await openLocationIfNeeded()
+        try await reopenLocation()
         try await run(Timeout.send, "恢复真实定位") {
             guard let location = self.location else { return }
             try Self.check(location_simulation_clear(location), "恢复真实定位")
@@ -440,6 +437,11 @@ final class LocalGPSController: @unchecked Sendable {
             }
             try Self.check(err, "挂载 DDI")
         }
+    }
+
+    private func reopenLocation() async throws {
+        queue.sync { closeLocationLocked() }
+        try await openLocationIfNeeded()
     }
 
     private func openLocationIfNeeded() async throws {
