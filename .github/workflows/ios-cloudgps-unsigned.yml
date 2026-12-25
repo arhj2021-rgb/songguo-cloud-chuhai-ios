@@ -60,9 +60,9 @@ jobs:
           rm -rf Payload
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -qry "松果云GPS-unsigned-v${VERSION}.ipa" Payload
-          shasum -a 256 "松果云GPS-unsigned-v${VERSION}.ipa" | tee ipa.sha256
-          echo "IPA_FILE=CloudGPS/松果云GPS-unsigned-v${VERSION}.ipa" >> "$GITHUB_ENV"
+          zip -qry "松果网络-iOS自签版-unsigned-v${VERSION}.ipa" Payload
+          shasum -a 256 "松果网络-iOS自签版-unsigned-v${VERSION}.ipa" | tee ipa.sha256
+          echo "IPA_FILE=CloudGPS/松果网络-iOS自签版-unsigned-v${VERSION}.ipa" >> "$GITHUB_ENV"
           echo "IPA_VERSION=${VERSION}" >> "$GITHUB_ENV"
 
       - name: Upload artifact
@@ -81,6 +81,6 @@ jobs:
           set -euo pipefail
           TAG="cloudgps-ios-v$(date +%Y%m%d-%H%M%S)"
           gh release create "$TAG" "$IPA_FILE" CloudGPS/ipa.sha256 \
-            --title "松果云GPS iOS 未签名 IPA $TAG" \
-            --notes "松果云GPS 自签辅助端未签名 IPA：配合 Clash Mi 回环配置（loopback-address: 10.7.0.1），同一条 VPN 同时翻墙并在手机本机直接修改定位。"
+            --title "松果网络 iOS 自签版 未签名 IPA $TAG" \
+            --notes "松果网络 iOS 自签版未签名 IPA：配合 Clash Mi 回环配置（loopback-address: 10.7.0.1），同一条 VPN 同时翻墙并在手机本机直接修改定位。"
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
