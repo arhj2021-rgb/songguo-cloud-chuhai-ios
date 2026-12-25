@@ -139,6 +139,7 @@ final class AppModel: ObservableObject {
     @Published var localLon: Double?
     @Published var localLog: String = ""
     @Published var diagnosticsRunning: Bool = false
+    @Published var localLinkWarm: Bool = false
 
     private var targetEdited: Bool = false
     private var pollTask: Task<Void, Never>?
@@ -244,6 +245,7 @@ final class AppModel: ObservableObject {
         diagnosticsRunning = true
         let result = await LocalGPSController.shared.diagnose()
         localLog = result
+        localLinkWarm = LocalGPSController.shared.hasOpenLink
         if result.contains("❌") {
             errorMessage = result.components(separatedBy: "\n").last ?? result
             noticeMessage = ""
@@ -569,6 +571,7 @@ final class AppModel: ObservableObject {
                 localLat = lat
                 localLon = lon
                 persistSimState()
+                localLinkWarm = LocalGPSController.shared.hasOpenLink
                 noticeMessage = "已把本机定位改到「\(title)」，已自动锁定"
             } catch {
                 errorMessage = error.localizedDescription
@@ -610,6 +613,7 @@ final class AppModel: ObservableObject {
                 localLat = nil
                 localLon = nil
                 clearPersistedSimState()
+                localLinkWarm = LocalGPSController.shared.hasOpenLink
                 noticeMessage = "已恢复本机真实定位"
             } catch {
                 errorMessage = error.localizedDescription

@@ -37,6 +37,17 @@ final class LocalGPSController: @unchecked Sendable {
 
     private init() {}
 
+    /// 是否已经建立并保持着 RPPairing 长连接。iOS 的本机配对监听只在连上 Wi‑Fi 时开放新连接，
+    /// 但已经建立的 TCP 连接在切到蜂窝后仍然有效，所以所有操作必须优先复用这条长连接。
+    var hasOpenLink: Bool {
+        queue.sync { adapter != nil }
+    }
+
+    /// 显式断开长连接（下次操作需要重新连 Wi‑Fi 建链）。
+    func resetLink() {
+        queue.sync { closeLocked() }
+    }
+
     // MARK: - Pairing file
 
     private var documentsDir: URL {
@@ -129,7 +140,7 @@ final class LocalGPSController: @unchecked Sendable {
             }
             connection.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + timeout) {
-                finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Clash Mi 已连接带 loopback-address: 10.7.0.1 的配置）")
+                finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Clash Mi 或 Karing 已连接带 loopback-address: 10.7.0.1 的配置）")
             }
         }
     }
@@ -137,40 +148,86 @@ final class LocalGPSController: @unchecked Sendable {
     // MARK: - Public actions
 
     /// 完整跑一遍：回环 → 配对 → DDI → 定位服务，返回每一步结果，供界面显示与排查。
+    /// 已保持长连接时不再新建 TCP 探测，避免断 Wi‑Fi 后被 iOS 拒绝新连接而误报。
     func diagnose() async -> String {
         var lines: [String] = []
+        if hasOpenLink {
+            lines.append("✅ 复用已保持的本机通道（未重新建链）")
+            do {
+                lines.append(contentsOf: try await diagnoseSteps())
+                return lines.joined(separator: "\n")
+            } catch {
+                // 旧通道可能已失效；如果此刻能连上回环（有 Wi‑Fi），自动重建一次
+                resetLink()
+                let (ok, msg) = await probeLoopback()
+                if ok {
+                    lines = ["✅ 旧通道已失效，已重新建立回环连接"]
+                    do {
+                        lines.append(contentsOf: try await diagnoseSteps())
+                    } catch {
+                        lines.append("❌ \(error.localizedDescription)")
+                    }
+                    return lines.joined(separator: "\n")
+                }
+                lines.append("❌ 本机通道已断开：\(error.localizedDescription)")
+                lines.append("ℹ️ iOS 只在连接 Wi‑Fi 时开放新的本机连接：请先连接任意 Wi‑Fi 一次重建通道，建好后关 Wi‑Fi 走 5G 仍可继续控制")
+                return lines.joined(separator: "\n")
+            }
+        }
         let (ok, msg) = await probeLoopback()
         lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
-        guard ok else { return lines.joined(separator: "\n") }
+        guard ok else {
+            lines.append("ℹ️ iOS 只在连接 Wi‑Fi 时开放新的本机连接：请先连接任意 Wi‑Fi 一次建立通道，建好后关 Wi‑Fi 走 5G 仍可继续控制")
+            return lines.joined(separator: "\n")
+        }
         do {
-            let pairing = try loadPairing()
-            lines.append("✅ 配对文件已读取（\(pairing.count) 字节）")
-            try await openTunnelIfNeeded(pairing: pairing)
-            lines.append("✅ RPPairing 隧道已建立")
-            let mounted = try await isDDIMounted()
-            lines.append(mounted ? "✅ DDI 已挂载" : "ℹ️ DDI 未挂载，准备安装")
-            if !mounted {
-                let method = DDIMethod.current
-                let dir = try await prepareDDI(method: method)
-                lines.append("✅ DDI 文件就绪（\(method.rawValue)）")
-                try await mountDDI(from: dir, method: method)
-                lines.append("✅ DDI 安装完成")
-            }
-            try await openLocationIfNeeded()
-            lines.append("✅ 定位服务已就绪")
+            lines.append(contentsOf: try await diagnoseSteps())
         } catch {
             lines.append("❌ \(error.localizedDescription)")
         }
         return lines.joined(separator: "\n")
     }
 
-    func setLocation(latitude: Double, longitude: Double) async throws {
-        let (ok, msg) = await probeLoopback()
-        guard ok else {
-            throw LocalGPSError(step: "回环隧道未连通", message: "\(msg)。请先在 Clash Mi 中开启带 loopback-address: 10.7.0.1 的配置")
-        }
+    private func diagnoseSteps() async throws -> [String] {
+        var lines: [String] = []
         let pairing = try loadPairing()
+        lines.append("✅ 配对文件已读取（\(pairing.count) 字节）")
         try await openTunnelIfNeeded(pairing: pairing)
+        lines.append("✅ RPPairing 隧道已建立")
+        let mounted = try await isDDIMounted()
+        lines.append(mounted ? "✅ DDI 已挂载" : "ℹ️ DDI 未挂载，准备安装")
+        if !mounted {
+            let method = DDIMethod.current
+            let dir = try await prepareDDI(method: method)
+            lines.append("✅ DDI 文件就绪（\(method.rawValue)）")
+            try await mountDDI(from: dir, method: method)
+            lines.append("✅ DDI 安装完成")
+        }
+        try await openLocationIfNeeded()
+        lines.append("✅ 定位服务已就绪")
+        return lines
+    }
+
+    func setLocation(latitude: Double, longitude: Double) async throws {
+        let reused = hasOpenLink
+        do {
+            try await setLocationFlow(latitude: latitude, longitude: longitude)
+        } catch {
+            if reused {
+                resetLink()
+                let (ok, _) = await probeLoopback()
+                if ok {
+                    try await setLocationFlow(latitude: latitude, longitude: longitude)
+                    return
+                }
+                throw LocalGPSError(step: "本机通道已断开", message: "请先连接任意 Wi‑Fi 一次重建通道；建好后关 Wi‑Fi 走 5G 仍可继续使用")
+            }
+            throw error
+        }
+    }
+
+    private func setLocationFlow(latitude: Double, longitude: Double) async throws {
+        _ = try await ensureLoopbackLink()
         let mounted = try await isDDIMounted()
         if !mounted {
             let dev = try? await developerMode()
@@ -188,12 +245,25 @@ final class LocalGPSController: @unchecked Sendable {
     func restoreRealLocation() async throws {
         // App 被划掉重开后内存里的连接为空，但系统定位仍是模拟态；必须重新走一遍
         // 回环 → 配对 → DDI → 定位服务，再 clear，不能因为 location == nil 就直接返回。
-        let (ok, msg) = await probeLoopback()
-        guard ok else {
-            throw LocalGPSError(step: "回环隧道未连通", message: "\(msg)。请先在 Clash Mi 中开启带 loopback-address: 10.7.0.1 的配置")
+        let reused = hasOpenLink
+        do {
+            try await restoreRealLocationFlow()
+        } catch {
+            if reused {
+                resetLink()
+                let (ok, _) = await probeLoopback()
+                if ok {
+                    try await restoreRealLocationFlow()
+                    return
+                }
+                throw LocalGPSError(step: "本机通道已断开", message: "请先连接任意 Wi‑Fi 一次重建通道；建好后关 Wi‑Fi 走 5G 仍可继续使用")
+            }
+            throw error
         }
-        let pairing = try loadPairing()
-        try await openTunnelIfNeeded(pairing: pairing)
+    }
+
+    private func restoreRealLocationFlow() async throws {
+        _ = try await ensureLoopbackLink()
         let mounted = try await isDDIMounted()
         if !mounted {
             let dev = try? await developerMode()
@@ -206,10 +276,24 @@ final class LocalGPSController: @unchecked Sendable {
         }
         try await openLocationIfNeeded()
         try await run(Timeout.send, "恢复真实定位") {
-            defer { self.closeLocked() }
             guard let location = self.location else { return }
             try Self.check(location_simulation_clear(location), "恢复真实定位")
         }
+        // 不关闭 RPPairing 长连接：恢复真实定位后通常还要继续改位置，断了就得重新找 Wi‑Fi 建链。
+    }
+
+    /// 优先复用已建立的 RPPairing 长连接；只有尚未建立时才探测 10.7.0.1:49152。
+    private func ensureLoopbackLink() async throws -> Data {
+        let pairing = try loadPairing()
+        if adapter != nil { return pairing }
+        let (ok, msg) = await probeLoopback()
+        guard ok else {
+            throw LocalGPSError(
+                step: "本机通道未建立",
+                message: "连接 \(host):\(port) 失败：\(msg)。iOS 只在连接 Wi‑Fi 时开放新的本机连接，请先连接任意 Wi‑Fi 一次建立通道；建好后关 Wi‑Fi 走 5G 仍可继续使用")
+        }
+        try await openTunnelIfNeeded(pairing: pairing)
+        return pairing
     }
 
     // MARK: - Device link
