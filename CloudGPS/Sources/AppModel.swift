@@ -31,9 +31,63 @@ final class AppModel: ObservableObject {
     var places: [CloudPlace] { localPlaces + cloudPlaces }
 
     private static let localPlacesKey = "cg_local_places_v1"
+    private static let simActiveKey = "cg_local_sim_active_v1"
+    private static let simLatKey = "cg_local_sim_lat_v1"
+    private static let simLonKey = "cg_local_sim_lon_v1"
+    private static let simNameKey = "cg_local_sim_name_v1"
+    private static let simLockedKey = "cg_local_sim_locked_v1"
 
     init() {
         localPlaces = AppModel.loadLocalPlaces()
+        restorePersistedSimState()
+    }
+
+    /// App 被系统划掉后，iOS 的模拟定位仍会保持；重开时恢复界面状态，避免误显示“真实定位”
+    /// 并保证「恢复真实位置」仍能重新连上定位服务完成清除。
+    private func restorePersistedSimState() {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: Self.simActiveKey),
+              d.object(forKey: Self.simLatKey) != nil,
+              d.object(forKey: Self.simLonKey) != nil else { return }
+        let lat = d.double(forKey: Self.simLatKey)
+        let lon = d.double(forKey: Self.simLonKey)
+        guard lat >= -90, lat <= 90, lon >= -180, lon <= 180 else { return }
+        let name = d.string(forKey: Self.simNameKey) ?? "当前模拟位置"
+        localSimulating = true
+        localLat = lat
+        localLon = lon
+        targetLat = lat
+        targetLon = lon
+        targetName = name
+        latText = String(format: "%.6f", lat)
+        lonText = String(format: "%.6f", lon)
+        isLocked = (d.object(forKey: Self.simLockedKey) as? Bool) ?? true
+        region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: lat, longitude: lon),
+            span: MKCoordinateSpan(latitudeDelta: 0.06, longitudeDelta: 0.06)
+        )
+    }
+
+    private func persistSimState() {
+        let d = UserDefaults.standard
+        guard localSimulating, let lat = localLat, let lon = localLon else {
+            clearPersistedSimState()
+            return
+        }
+        d.set(true, forKey: Self.simActiveKey)
+        d.set(lat, forKey: Self.simLatKey)
+        d.set(lon, forKey: Self.simLonKey)
+        d.set(targetName, forKey: Self.simNameKey)
+        d.set(isLocked, forKey: Self.simLockedKey)
+    }
+
+    private func clearPersistedSimState() {
+        let d = UserDefaults.standard
+        d.removeObject(forKey: Self.simActiveKey)
+        d.removeObject(forKey: Self.simLatKey)
+        d.removeObject(forKey: Self.simLonKey)
+        d.removeObject(forKey: Self.simNameKey)
+        d.removeObject(forKey: Self.simLockedKey)
     }
 
     private static func loadLocalPlaces() -> [CloudPlace] {
@@ -363,6 +417,7 @@ final class AppModel: ObservableObject {
 
     func toggleLock() {
         isLocked.toggle()
+        if localSimulating { persistSimState() }
         errorMessage = ""
         noticeMessage = isLocked ? "已锁定定位，防止误触；要再改先点锁图标解锁" : "已解锁定位"
     }
@@ -505,6 +560,7 @@ final class AppModel: ObservableObject {
                 localSimulating = true
                 localLat = lat
                 localLon = lon
+                persistSimState()
                 noticeMessage = "已把本机定位改到「\(title)」，已自动锁定"
             } catch {
                 errorMessage = error.localizedDescription
@@ -545,6 +601,7 @@ final class AppModel: ObservableObject {
                 localSimulating = false
                 localLat = nil
                 localLon = nil
+                clearPersistedSimState()
                 noticeMessage = "已恢复本机真实定位"
             } catch {
                 errorMessage = error.localizedDescription

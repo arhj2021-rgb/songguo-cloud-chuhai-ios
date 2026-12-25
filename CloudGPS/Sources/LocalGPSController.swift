@@ -170,7 +170,25 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     func restoreRealLocation() async throws {
-        guard location != nil else { return }
+        // App 被划掉重开后内存里的连接为空，但系统定位仍是模拟态；必须重新走一遍
+        // 回环 → 配对 → DDI → 定位服务，再 clear，不能因为 location == nil 就直接返回。
+        let (ok, msg) = await probeLoopback()
+        guard ok else {
+            throw LocalGPSError(step: "回环隧道未连通", message: "\(msg)。请先在 Clash Mi 中开启带 loopback-address: 10.7.0.1 的配置")
+        }
+        let pairing = try loadPairing()
+        try await openTunnelIfNeeded(pairing: pairing)
+        let mounted = try await isDDIMounted()
+        if !mounted {
+            let dev = try? await developerMode()
+            if dev == false {
+                throw LocalGPSError(step: "Developer Mode", message: "请在 iPhone 设置 > 隐私与安全性 中打开开发者模式")
+            }
+            let method = DDIMethod.current
+            let dir = try await prepareDDI(method: method)
+            try await mountDDI(from: dir, method: method)
+        }
+        try await openLocationIfNeeded()
         try await run(Timeout.send, "恢复真实定位") {
             defer { self.closeLocked() }
             guard let location = self.location else { return }
