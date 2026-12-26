@@ -16,7 +16,7 @@ extension Logger {
 }
 
 /// 松果内置 VPN 隧道：承载自签版 sing-box，负责 5G 下访问 10.7.0.1 回环与本机代理分流。
-final class ExtensionProvider: NEPacketTunnelProvider {
+class ExtensionProvider: NEPacketTunnelProvider {
     struct OverridePreferences {
         var includeAllNetworks: Bool = false
         var systemProxyEnabled: Bool = true
@@ -78,7 +78,10 @@ final class ExtensionProvider: NEPacketTunnelProvider {
             effectiveOptions = startOptions
         }
         if effectiveOptions["configContent"] as? String == nil {
-            effectiveOptions["configContent"] = (protocolConfiguration.providerConfiguration?["configContent"] as? String) as NSString?
+            let providerConfig = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+            if let stored = providerConfig?["configContent"] as? String {
+                effectiveOptions["configContent"] = stored as NSString
+            }
         }
         guard let configContent = effectiveOptions["configContent"] as? String else {
             throw NSError(domain: "SongguoTunnel", code: 2, userInfo: [NSLocalizedDescriptionKey: "missing configContent"])

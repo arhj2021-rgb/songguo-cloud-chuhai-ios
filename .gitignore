@@ -5,3 +5,5 @@ CloudGPS/*.ipa
 CloudGPS/ipa.sha256
 
 CloudGPS/Frameworks/
+sideloadlydaemon.log
+@AutomationLog.txt
