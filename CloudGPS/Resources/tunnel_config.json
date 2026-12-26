@@ -1,0 +1,879 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "udp",
+        "tag": "local",
+        "server": "223.5.5.5",
+        "detour": "direct"
+      },
+      {
+        "type": "https",
+        "tag": "remote",
+        "server": "1.1.1.1",
+        "detour": "proxy"
+      }
+    ],
+    "rules": [
+      {
+        "domain_suffix": [
+          "songguo.qd.je"
+        ],
+        "server": "local"
+      }
+    ],
+    "final": "remote"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "inet4_address": "10.7.1.1/30",
+      "auto_route": true,
+      "strict_route": false,
+      "stack": "gvisor",
+      "mtu": 4064,
+      "loopback_address": [
+        "10.7.0.1"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": [
+        "🇸🇬 新加坡直连Pro Max2-3倍扣量",
+        "🇯🇵 日本直连01",
+        "🇭🇰 香港直连01",
+        "🇯🇵 日本直连Pro 1",
+        "🇯🇵 日本直连Pro 2",
+        "🇯🇵 日本直连Pro 3",
+        "🇯🇵 日本直连Pro Max1-3倍扣量",
+        "🇯🇵 日本直连Pro Max2-3倍扣量",
+        "🇯🇵 日本直连Pro Max3-3倍扣量",
+        "🇯🇵 日本直连Pro Max4-3倍扣量",
+        "🇯🇵 日本直连02",
+        "🇯🇵 日本直连03",
+        "🇯🇵 日本直连04",
+        "🇯🇵 日本直连06",
+        "🇯🇵 日本直连HY2-01",
+        "🇯🇵 日本直连HY2-02",
+        "🇯🇵 日本家宽直连",
+        "🇭🇰 香港直连03",
+        "🇭🇰 香港HY2直连01|x0.2",
+        "🇭🇰 香港HY2直连02|x0.2",
+        "🇭🇰 香港直连Pro 1",
+        "🇭🇰 香港直连Pro Max1-3倍扣量",
+        "🇸🇬 新加坡直连02",
+        "🇸🇬 新加坡直连Pro",
+        "🇸🇬 新加坡直连Pro 2",
+        "🇸🇬 新加坡直连Pro Max-3倍扣量",
+        "🇺🇲 美国直连1",
+        "🇺🇲 美国直连2",
+        "🇺🇲 美国直连3",
+        "🇺🇲 美国直连 4",
+        "🇺🇲 美国直连5 HY2",
+        "🇺🇲 美国直连Pro",
+        "🇺🇲 美国直连Pro 2",
+        "🇺🇲 美国直连Pro 3",
+        "🇺🇲 美国直连Pro Max-3倍扣量",
+        "🇺🇲 美国直连Pro Max2-3倍扣量",
+        "🇩🇪 德国直连",
+        "🇬🇧英国直连",
+        "🇲🇾 马来西亚家宽直连",
+        "🇸🇬 新加坡HY2直连|x0.2",
+        "🇺🇲 美国直连|电信联通|x0.2",
+        "🇨🇳 台湾01-家宽",
+        "🇯🇵 日本东京家宽",
+        "🇫🇷 法国01",
+        "🇲🇾 马来西亚家宽 01",
+        "🇻🇳 越南 01",
+        "🇹🇭 泰国",
+        "🇰🇷韩国 01",
+        "🇺🇲 永久地址Lpy2025.com",
+        "direct"
+      ],
+      "default": "🇸🇬 新加坡直连Pro Max2-3倍扣量"
+    },
+    {
+      "type": "vmess",
+      "tag": "🇯🇵 日本直连01",
+      "server": "vp1.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇭🇰 香港直连01",
+      "server": "h1.nagoyau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "h1.nagoyau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连Pro 1",
+      "server": "trzlp01.p7y123.com",
+      "server_port": 41443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连Pro 2",
+      "server": "trzlp02.p7y123.com",
+      "server_port": 42443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连Pro 3",
+      "server": "zf.p7y123.com",
+      "server_port": 43443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连Pro Max1-3倍扣量",
+      "server": "trzlpmax1.p7y123.com",
+      "server_port": 31443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连Pro Max2-3倍扣量",
+      "server": "trzlpmax2.p7y123.com",
+      "server_port": 19443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连Pro Max3-3倍扣量",
+      "server": "trzlpmax3.p7y123.com",
+      "server_port": 21443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连Pro Max4-3倍扣量",
+      "server": "iep.p7y123.com",
+      "server_port": 22443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连02",
+      "server": "tre2.p7y123.com",
+      "server_port": 6443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzl06.nagoyau.org",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇯🇵 日本直连03",
+      "server": "tp3.wasedau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "tp3.wasedau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "🇯🇵 日本直连04",
+      "server": "tp4.wasedau.org",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "flow": "xtls-rprx-vision",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "download-porter.hoyoverse.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "safari"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "aIiNx9hNwI3zAiEHdSzZnFqOUVpxKhJKHxXFSsNn0Dw",
+          "short_id": "21245e53"
+        }
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇯🇵 日本直连06",
+      "server": "vp6.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "🇯🇵 日本直连HY2-01",
+      "server": "h01.lpylink.xyz",
+      "server_port": 5000,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "obfs": {
+        "type": "salamander",
+        "password": "8215451521a2"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "h01.lpylink.xyz"
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "🇯🇵 日本直连HY2-02",
+      "server": "p01.lpylink.xyz",
+      "server_port": 5000,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "obfs": {
+        "type": "salamander",
+        "password": "5215451521a2"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "p01.lpylink.xyz"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "🇯🇵 日本家宽直连",
+      "server": "myz.p7y123.com",
+      "server_port": 10443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "download-porter.hoyoverse.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "8ic87Nb5wuKHrI6E5U3BWvWAjPAqNihYo3M2oD3NyDs",
+          "short_id": "3938b6fe"
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇭🇰 香港直连03",
+      "server": "trzlhk01.nagoyau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzlhk01.nagoyau.org",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "🇭🇰 香港HY2直连01|x0.2",
+      "server": "hkhy01.lpylink.xyz",
+      "server_port": 5000,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "hkhy01.lpylink.xyz",
+        "insecure": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "🇭🇰 香港HY2直连02|x0.2",
+      "server": "hkhy02.lpylink.xyz",
+      "server_port": 50000,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "hkhy02.lpylink.xyz",
+        "insecure": true
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇭🇰 香港直连Pro 1",
+      "server": "trhp01.p7y123.com",
+      "server_port": 31443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇭🇰 香港直连Pro Max1-3倍扣量",
+      "server": "iep.p7y123.com",
+      "server_port": 33443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇸🇬 新加坡直连02",
+      "server": "m1.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇸🇬 新加坡直连Pro",
+      "server": "trzlsgpro.p7y123.com",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzlsgpro.nagoyau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇸🇬 新加坡直连Pro 2",
+      "server": "zf.p7y123.com",
+      "server_port": 50443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇸🇬 新加坡直连Pro Max-3倍扣量",
+      "server": "trzlsgpro3.p7y123.com",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzlsgpro3.nagoyau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇸🇬 新加坡直连Pro Max2-3倍扣量",
+      "server": "iep.p7y123.com",
+      "server_port": 23443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇺🇲 美国直连1",
+      "server": "trzlus1.wasedau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzlus1.wasedau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇺🇲 美国直连2",
+      "server": "trzlus2.wasedau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzlus2.wasedau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇺🇲 美国直连3",
+      "server": "trzlus3.wasedau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzlus3.wasedau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇺🇲 美国直连 4",
+      "server": "trzlus4new.wasedau.org",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "🇺🇲 美国直连5 HY2",
+      "server": "u001.lpylink.xyz",
+      "server_port": 5000,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "obfs": {
+        "type": "salamander",
+        "password": "3215451521a1"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "u001.lpylink.xyz"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇺🇲 美国直连Pro",
+      "server": "trzluspro.nagoyau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzluspro.nagoyau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇺🇲 美国直连Pro 2",
+      "server": "trzluspro2.nagoyau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzluspro2.nagoyau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇺🇲 美国直连Pro 3",
+      "server": "trzluspro3.wasedau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzluspro3.wasedau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "🇺🇲 美国直连Pro Max-3倍扣量",
+      "server": "vpu.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "download-porter.hoyoverse.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "safari"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "9E7G24rEPlj0I_7DLnYSqlJJBBB7E3EA51BJ22K4Vyc",
+          "short_id": "2bd2ee83"
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇺🇲 美国直连Pro Max2-3倍扣量",
+      "server": "vpupro2.p7y123.com",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzluspromax2.wasedau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "🇩🇪 德国直连",
+      "server": "trzlde.wasedau.org",
+      "server_port": 443,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "tls": {
+        "enabled": true,
+        "server_name": "trzlde.wasedau.org"
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "grpcSvr"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "🇬🇧英国直连",
+      "server": "eb.p7y123.com",
+      "server_port": 12443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "download-porter.hoyoverse.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "tVDxosllPbOOk5xgu8H3sRTY1sZDOzUujiI6LWJ13QI",
+          "short_id": "cc40a9b9"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "🇲🇾 马来西亚家宽直连",
+      "server": "myz.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "flow": "xtls-rprx-vision",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.sony.com",
+        "insecure": true,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "hsw917PFMToltaNA2hoeNdklx3HUuhUnDIPrhmNmTm0",
+          "short_id": "cd7eb2a2"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "🇸🇬 新加坡HY2直连|x0.2",
+      "server": "lnhy02.lpylink.xyz",
+      "server_port": 50000,
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "obfs": {
+        "type": "salamander",
+        "password": "5215451521a"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "lnhy02.lpylink.xyz"
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "🇺🇲 美国直连|电信联通|x0.2",
+      "server": "cfus.nagoyau.org",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "packet_encoding": "xudp",
+      "tls": {
+        "enabled": true,
+        "server_name": "us-cf1.193426.xyz",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "safari"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/cf/jp1",
+        "headers": {
+          "Host": "us-cf1.193426.xyz"
+        }
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇨🇳 台湾01-家宽",
+      "server": "vn.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "t.gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇯🇵 日本东京家宽",
+      "server": "vn.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "jp.gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇫🇷 法国01",
+      "server": "vn.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "fr.gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇲🇾 马来西亚家宽 01",
+      "server": "vn.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "my.gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇻🇳 越南 01",
+      "server": "vn.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "vn.gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "🇹🇭 泰国",
+      "server": "vn.p7y123.com",
+      "server_port": 443,
+      "uuid": "19d314f2-1d4d-4b08-9ecb-53cbd4776424",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "th.gw.alicdn.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "🇰🇷韩国 01",
+      "server": "0ad54d5a92.d26-03-33.p7y123.com",
+      "server_port": 20609,
+      "method": "chacha20-ietf-poly1305",
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424"
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "🇺🇲 永久地址Lpy2025.com",
+      "server": "0ad54d5a92.d26-03-33.p7y123.com",
+      "server_port": 47426,
+      "method": "chacha20-ietf-poly1305",
+      "password": "19d314f2-1d4d-4b08-9ecb-53cbd4776424"
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "domain_suffix": [
+          "songguo.qd.je"
+        ],
+        "outbound": "direct"
+      }
+    ],
+    "final": "proxy",
+    "auto_detect_interface": true
+  }
+}

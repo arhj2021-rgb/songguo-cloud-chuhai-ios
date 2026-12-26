@@ -26,25 +26,46 @@ targets:
         buildPhase: resources
       - path: Resources/china_admin.json
         buildPhase: resources
+      - path: Resources/tunnel_config.json
+        buildPhase: resources
     dependencies:
       - framework: Frameworks/IDevice.xcframework
         embed: false
+      - target: SongguoTunnel
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.songguo.cloudgps
         PRODUCT_NAME: SongguoCloudGPS
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGN_ENTITLEMENTS: SongguoCloudGPS.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "2.2.15"
-        CURRENT_PROJECT_VERSION: "20"
+        MARKETING_VERSION: "2.2.16"
+        CURRENT_PROJECT_VERSION: "21"
         OTHER_LDFLAGS: "$(inherited) -licucore"
-
-
-
-
-
-
-
-
+  SongguoTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Tunnel
+        excludes:
+          - Info.plist
+          - Tunnel.entitlements
+          - Libbox.xcframework
+    dependencies:
+      - framework: Tunnel/Libbox.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.songguo.cloudgps.tunnel
+        PRODUCT_NAME: SongguoTunnel
+        INFOPLIST_FILE: Tunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGN_ENTITLEMENTS: Tunnel/Tunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "2.2.16"
+        CURRENT_PROJECT_VERSION: "21"
+        SKIP_INSTALL: "YES"
