@@ -257,7 +257,7 @@ final class LocalGPSController: @unchecked Sendable {
                     return
                 }
                 guard head[1] == 0x00 else {
-                    cont.resume(returning: (false, "SOCKS5 代理连 10.7.0.1:49152 被拒 reply=\(head[1])")))
+                    cont.resume(returning: (false, "SOCKS5 代理连 10.7.0.1:49152 被拒 reply=\(head[1])"))
                     return
                 }
                 // 吞掉绑定地址剩余字节
