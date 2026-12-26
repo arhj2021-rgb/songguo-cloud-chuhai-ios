@@ -170,7 +170,7 @@ struct LoginView: View {
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
-                        Text("内置 sing-box VPN 隧道已随 App 安装，点「改到此处」会自动开启并连接，无需再开 Karing / Clash Mi；纯 5G、关 Wi‑Fi、App 被划掉后都能继续改定位。")
+                        Text("先在 Clash Mi 导入 cg-lan.yaml 并连接（保持状态栏 VPN 图标）；之后纯 5G、关 Wi‑Fi、松果 App 被划掉重开后都能继续改定位。")
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
@@ -231,7 +231,7 @@ struct LoginView: View {
                 }
                 .sgCard()
 
-                Text("本应用为自用辅助端，不商用；内置 sing-box 隧道与松果账号即可独立使用，无需再开 Karing / Clash Mi")
+                Text("本应用为自用辅助端，不商用；保持 Clash Mi 连接并登录松果账号即可独立使用")
                     .font(.system(size: 11.5))
                     .foregroundColor(.sgMuted)
                     .multilineTextAlignment(.center)
@@ -940,7 +940,7 @@ struct AccountSheet: View {
                     .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
                 }
 
-                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由内嵌的 sing-box 隧道（loopback-address: 10.7.0.1）直接修改，纯 5G 可用，无需再开 Karing / Clash Mi。")
+                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 Clash Mi 的 TUN 回环（loopback-address: 10.7.0.1）直接修改，纯 5G 可用。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
@@ -949,7 +949,7 @@ struct AccountSheet: View {
                     HStack(spacing: 6) {
                         Image(systemName: model.localLinkWarm ? "checkmark.circle.fill" : "circle.dashed")
                             .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
-                        Text(model.localLinkWarm ? "本机通道已保持：断 Wi‑Fi 可用 5G 继续控制" : "点「改到此处」后会自动开启内置 VPN 隧道")
+                        Text(model.localLinkWarm ? "本机通道已保持：断 Wi‑Fi 可用 5G 继续控制" : "请先在 Clash Mi 连接（保持状态栏 VPN 图标），再点「改到此处」")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
                     }
