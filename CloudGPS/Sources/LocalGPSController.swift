@@ -158,7 +158,8 @@ final class LocalGPSController: @unchecked Sendable {
         let direct = await probeLoopbackDirect(timeout: timeout)
         if direct.0 { return direct }
         let socks = await probeKaringSocks5()
-        return (false, "直连 10.7.0.1 不通；" + (socks.0 ? "✅ " : "❌ ") + socks.1)
+        if socks.0 { return (true, socks.1) }
+        return (false, "直连 10.7.0.1 不通；❌ \(socks.1)")
     }
 
     private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
@@ -306,14 +307,14 @@ final class LocalGPSController: @unchecked Sendable {
                     return lines.joined(separator: "\n")
                 }
                 lines.append("❌ 本机通道已断开：\(error.localizedDescription)")
-                lines.append("ℹ️ 请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，然后重试")
+                lines.append("ℹ️ 请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，且本机「全直连」端口 3065 可用")
                 return lines.joined(separator: "\n")
             }
         }
         let (ok, msg) = await probeLoopback()
         lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
         guard ok else {
-            lines.append("ℹ️ 请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，然后重试")
+            lines.append("ℹ️ 请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，且本机「全直连」端口 3065 可用")
             return lines.joined(separator: "\n")
         }
         do {
@@ -422,7 +423,7 @@ final class LocalGPSController: @unchecked Sendable {
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
-                message: "连接 \(host):\(port) 失败：\(msg)。请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，然后重试")
+                message: "连接 \(host):\(port) 失败：\(msg)。请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，且本机「全直连」端口 3065 可用")
         }
         try await openTunnelIfNeeded(pairing: pairing)
         return pairing
@@ -438,12 +439,15 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
+        // 优先走本机中继：由 Karing 的 Network Extension 出站连接 10.7.0.1:49152，
+        // 这样纯 5G 冷启动（没有 Wi‑Fi 本地网络接口）也能新建 RPPairing 连接。
+        let endpoint = LocalRelay.shared.ensureStarted() ?? (host: host, port: port)
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
-            throw LocalGPSError(step: "地址", message: "无效回环地址 \(host)")
+        addr.sin_port = endpoint.port.bigEndian
+        guard inet_pton(AF_INET, endpoint.host, &addr.sin_addr) == 1 else {
+            throw LocalGPSError(step: "地址", message: "无效回环地址 \(endpoint.host)")
         }
 
         var pairingHandle: OpaquePointer?
@@ -464,7 +468,7 @@ final class LocalGPSController: @unchecked Sendable {
         adapter = newAdapter
         handshake = newHandshake
         do {
-            try Self.check(err, "连接 \(host):\(port)")
+            try Self.check(err, "建立本机 RPPairing 通道")
         } catch {
             closeLocked()
             throw error
