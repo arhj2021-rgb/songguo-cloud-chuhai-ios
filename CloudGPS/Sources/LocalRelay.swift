@@ -23,6 +23,7 @@ final class LocalRelay {
     }
 
     private func mark(_ event: String) {
+        NSLog("[SongguoRelay] %@", event)
         lock.lock()
         events.append(event)
         if events.count > 30 { events.removeFirst(events.count - 30) }
