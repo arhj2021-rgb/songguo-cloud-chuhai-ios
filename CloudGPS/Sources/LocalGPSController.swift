@@ -476,7 +476,7 @@ final class LocalGPSController: @unchecked Sendable {
             if usedRelay {
                 let detail = LocalRelay.shared.lastEvent
                 if !detail.isEmpty {
-                    throw LocalGPSError(step: "建立本机 RPPairing 通道", message: "\(error.localizedDescription) [中继 \(detail)]")
+                    throw LocalGPSError(step: "中继失败", message: detail)
                 }
             }
             throw error

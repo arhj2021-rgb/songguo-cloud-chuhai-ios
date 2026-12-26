@@ -23,7 +23,7 @@ final class LocalRelay {
     }
 
     private func mark(_ event: String) {
-        NSLog("[SongguoRelay] %@", event)
+        NSLog("[SongguoRelay] %{public}@", event)
         lock.lock()
         events.append(event)
         if events.count > 30 { events.removeFirst(events.count - 30) }
@@ -110,18 +110,18 @@ final class LocalRelay {
     }
 
     private func serve(client: Int32) {
-        mark("App接入")
+        mark("接入")
         guard let upstream = connectViaKaring() else {
-            mark("代理未通")
+            mark("无代理")
             close(client)
             return
         }
-        mark("中继已连")
+        mark("已连")
         var noSig: Int32 = 1
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSig, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(upstream, SOL_SOCKET, SO_NOSIGPIPE, &noSig, socklen_t(MemoryLayout<Int32>.size))
         relay(client: client, upstream: upstream)
-        mark("中继结束")
+        mark("结束")
         close(client)
         close(upstream)
     }
@@ -131,10 +131,10 @@ final class LocalRelay {
         for proxyPort in proxyPorts {
             mark("试\(proxyPort)")
             if let fd = connectSocks5(proxyPort: proxyPort) {
-                mark("\(proxyPort)通")
+                mark("\(proxyPort)✓")
                 return fd
             }
-            mark("\(proxyPort)败")
+            mark("\(proxyPort)✗")
         }
         return nil
     }
@@ -246,10 +246,10 @@ final class LocalRelay {
                 if n > 0 {
                     if i == 0 {
                         clientBytes += n
-                        if !loggedC2U { loggedC2U = true; mark("C→U \(n)B") }
+                        if !loggedC2U { loggedC2U = true; mark("C→U\(n)") }
                     } else {
                         upstreamBytes += n
-                        if !loggedU2C { loggedU2C = true; mark("U→C \(n)B") }
+                        if !loggedU2C { loggedU2C = true; mark("U→C\(n)") }
                     }
                     var sent = 0
                     while sent < n {
@@ -262,11 +262,11 @@ final class LocalRelay {
                     }
                 } else if n == 0 {
                     if i == 0 {
-                        mark("客户端EOF 共\(clientBytes)/\(upstreamBytes)B")
+                        mark("客EOF\(clientBytes)/\(upstreamBytes)")
                         clientReadOpen = false
                         shutdown(upstream, SHUT_WR)
                     } else {
-                        mark("上游EOF 共\(clientBytes)/\(upstreamBytes)B")
+                        mark("上EOF\(clientBytes)/\(upstreamBytes)")
                         upstreamReadOpen = false
                         shutdown(client, SHUT_WR)
                     }
