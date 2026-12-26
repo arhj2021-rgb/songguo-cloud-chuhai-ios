@@ -14,6 +14,20 @@ final class LocalRelay {
     private var listenFD: Int32 = -1
     private var relayPort: UInt16 = 0
     private var running = false
+    private var events: [String] = []
+
+    var lastEvent: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return events.suffix(6).joined(separator: " → ")
+    }
+
+    private func mark(_ event: String) {
+        lock.lock()
+        events.append(event)
+        if events.count > 30 { events.removeFirst(events.count - 30) }
+        lock.unlock()
+    }
 
     private let proxyPorts: [UInt16] = [3065, 3066, 3067]
     private let targetHost = "10.7.0.1"
@@ -95,14 +109,18 @@ final class LocalRelay {
     }
 
     private func serve(client: Int32) {
+        mark("App接入")
         guard let upstream = connectViaKaring() else {
+            mark("代理未通")
             close(client)
             return
         }
+        mark("中继已连")
         var noSig: Int32 = 1
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSig, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(upstream, SOL_SOCKET, SO_NOSIGPIPE, &noSig, socklen_t(MemoryLayout<Int32>.size))
         relay(client: client, upstream: upstream)
+        mark("中继结束")
         close(client)
         close(upstream)
     }
@@ -110,9 +128,12 @@ final class LocalRelay {
     /// 依次尝试 Karing 的本地 SOCKS5 端口，返回一条已经 CONNECT 到 10.7.0.1:49152 的 socket。
     private func connectViaKaring() -> Int32? {
         for proxyPort in proxyPorts {
+            mark("试\(proxyPort)")
             if let fd = connectSocks5(proxyPort: proxyPort) {
+                mark("\(proxyPort)通")
                 return fd
             }
+            mark("\(proxyPort)败")
         }
         return nil
     }
@@ -194,6 +215,10 @@ final class LocalRelay {
         var buffer = [UInt8](repeating: 0, count: 16384)
         var clientReadOpen = true
         var upstreamReadOpen = true
+        var clientBytes = 0
+        var upstreamBytes = 0
+        var loggedC2U = false
+        var loggedU2C = false
 
         while clientReadOpen || upstreamReadOpen {
             var fds = [
@@ -203,6 +228,7 @@ final class LocalRelay {
             let pr = poll(&fds, 2, -1)
             if pr < 0 {
                 if errno == EINTR { continue }
+                mark("poll错\(errno)")
                 return
             }
             for i in 0..<2 {
@@ -217,24 +243,35 @@ final class LocalRelay {
                 let dst = i == 0 ? upstream : client
                 let n = recv(src, &buffer, buffer.count, 0)
                 if n > 0 {
+                    if i == 0 {
+                        clientBytes += n
+                        if !loggedC2U { loggedC2U = true; mark("C→U \(n)B") }
+                    } else {
+                        upstreamBytes += n
+                        if !loggedU2C { loggedU2C = true; mark("U→C \(n)B") }
+                    }
                     var sent = 0
                     while sent < n {
                         let w = send(dst, &buffer[sent], n - sent, 0)
                         if w <= 0 {
+                            mark("写\(i == 0 ? "上游" : "客户端")败\(errno)")
                             return
                         }
                         sent += w
                     }
                 } else if n == 0 {
                     if i == 0 {
+                        mark("客户端EOF 共\(clientBytes)/\(upstreamBytes)B")
                         clientReadOpen = false
                         shutdown(upstream, SHUT_WR)
                     } else {
+                        mark("上游EOF 共\(clientBytes)/\(upstreamBytes)B")
                         upstreamReadOpen = false
                         shutdown(client, SHUT_WR)
                     }
                 } else {
                     if errno == EINTR { continue }
+                    mark("读\(i == 0 ? "客户端" : "上游")错\(errno)")
                     return
                 }
             }

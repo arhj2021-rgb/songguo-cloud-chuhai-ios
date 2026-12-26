@@ -441,7 +441,9 @@ final class LocalGPSController: @unchecked Sendable {
 
         // 优先走本机中继：由 Karing 的 Network Extension 出站连接 10.7.0.1:49152，
         // 这样纯 5G 冷启动（没有 Wi‑Fi 本地网络接口）也能新建 RPPairing 连接。
-        let endpoint = LocalRelay.shared.ensureStarted() ?? (host: host, port: port)
+        let relayEndpoint = LocalRelay.shared.ensureStarted()
+        let endpoint = relayEndpoint ?? (host: host, port: port)
+        let usedRelay = relayEndpoint != nil
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -471,6 +473,12 @@ final class LocalGPSController: @unchecked Sendable {
             try Self.check(err, "建立本机 RPPairing 通道")
         } catch {
             closeLocked()
+            if usedRelay {
+                let detail = LocalRelay.shared.lastEvent
+                if !detail.isEmpty {
+                    throw LocalGPSError(step: "建立本机 RPPairing 通道", message: "\(error.localizedDescription) [中继 \(detail)]")
+                }
+            }
             throw error
         }
     }
