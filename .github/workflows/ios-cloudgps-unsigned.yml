@@ -75,6 +75,39 @@ jobs:
           unzip -q /tmp/idevice.zip 'swift/IDevice.xcframework/*' -d /tmp/idevice_x
           cp -R /tmp/idevice_x/swift/IDevice.xcframework CloudGPS/Frameworks/IDevice.xcframework
 
+      - name: Download EMProxy XCFramework
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 -o /tmp/emproxy.zip https://github.com/SideStore/em_proxy/releases/download/v0.9.3/EMProxy.xcframework.zip
+          echo "3998789C38D09B55E488D46E31897AFFC7BBCB9C244D7A9D5B2D5CF6AFD916C3  /tmp/emproxy.zip" | shasum -a 256 -c -
+          rm -rf /tmp/emproxy_x CloudGPS/Frameworks/EMProxy.xcframework
+          mkdir -p /tmp/emproxy_x CloudGPS/Frameworks/EMProxy.xcframework/ios-arm64/Headers
+          unzip -q /tmp/emproxy.zip -d /tmp/emproxy_x
+          cp /tmp/emproxy_x/EMProxy.xcframework/ios-arm64/libem_proxy.a CloudGPS/Frameworks/EMProxy.xcframework/ios-arm64/
+          cp /tmp/emproxy_x/EMProxy.xcframework/ios-arm64/Headers/EMProxy/em_proxy.h CloudGPS/Frameworks/EMProxy.xcframework/ios-arm64/Headers/
+          cp /tmp/emproxy_x/EMProxy.xcframework/ios-arm64/Headers/EMProxy/module.modulemap CloudGPS/Frameworks/EMProxy.xcframework/ios-arm64/Headers/
+          cat > CloudGPS/Frameworks/EMProxy.xcframework/Info.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>AvailableLibraries</key>
+          	<array>
+          		<dict>
+          			<key>BinaryPath</key><string>libem_proxy.a</string>
+          			<key>HeadersPath</key><string>Headers</string>
+          			<key>LibraryIdentifier</key><string>ios-arm64</string>
+          			<key>LibraryPath</key><string>libem_proxy.a</string>
+          			<key>SupportedArchitectures</key><array><string>arm64</string></array>
+          			<key>SupportedPlatform</key><string>ios</string>
+          		</dict>
+          	</array>
+          	<key>CFBundlePackageType</key><string>XFWK</string>
+          	<key>XCFrameworkFormatVersion</key><string>1.0</string>
+          </dict>
+          </plist>
+          EOF
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
