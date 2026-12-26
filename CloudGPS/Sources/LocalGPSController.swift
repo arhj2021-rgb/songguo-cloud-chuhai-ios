@@ -155,6 +155,13 @@ final class LocalGPSController: @unchecked Sendable {
 
     /// 只测试到 10.7.0.1:49152 的 TCP 是否连通；remotepairingd 不是 HTTP 服务，连接成功即说明回环生效。
     func probeLoopback(timeout: TimeInterval = 4) async -> (Bool, String) {
+        let direct = await probeLoopbackDirect(timeout: timeout)
+        if direct.0 { return direct }
+        let socks = await probeKaringSocks5()
+        return (false, direct.1 + "；" + (socks.0 ? "✅ " : "❌ ") + socks.1)
+    }
+
+    private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
         await withCheckedContinuation { cont in
             let gate = ResumeGate()
             let connection = NWConnection(
@@ -182,6 +189,93 @@ final class LocalGPSController: @unchecked Sendable {
             connection.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + timeout) {
                 finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Clash Mi 或 Karing 已连接带 loopback-address: 10.7.0.1 的配置）")
+            }
+        }
+    }
+
+    /// 临时诊断：通过 Karing 本机 mixed 端口（全直连 3065）用 SOCKS5 CONNECT 到 10.7.0.1:49152，
+    /// 验证能否绕开 App 直接向隧道路由建链的限制。只用于真机定位问题。
+    private func probeKaringSocks5(proxyPort: UInt16 = 3065, timeout: TimeInterval = 3) async -> (Bool, String) {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                let fd = socket(AF_INET, SOCK_STREAM, 0)
+                guard fd >= 0 else {
+                    cont.resume(returning: (false, "socket errno \(errno)"))
+                    return
+                }
+                defer { close(fd) }
+                var noSig: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSig, socklen_t(MemoryLayout<Int32>.size))
+                var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                var addr = sockaddr_in()
+                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                addr.sin_family = sa_family_t(AF_INET)
+                addr.sin_port = proxyPort.bigEndian
+                guard inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1 else {
+                    cont.resume(returning: (false, "代理地址无效"))
+                    return
+                }
+                let rc = withUnsafePointer(to: &addr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                guard rc == 0 else {
+                    cont.resume(returning: (false, "连接 127.0.0.1:\(proxyPort) errno \(errno)"))
+                    return
+                }
+                let greeting: [UInt8] = [0x05, 0x01, 0x00]
+                let gSent = greeting.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+                guard gSent == 3 else {
+                    cont.resume(returning: (false, "SOCKS5 问候发送失败 errno \(errno)"))
+                    return
+                }
+                var gReply = [UInt8](repeating: 0, count: 2)
+                guard recv(fd, &gReply, 2, MSG_WAITALL) == 2, gReply[0] == 0x05, gReply[1] == 0x00 else {
+                    cont.resume(returning: (false, "SOCKS5 无认证协商失败 reply=\(gReply)"))
+                    return
+                }
+                var req: [UInt8] = [0x05, 0x01, 0x00, 0x01]
+                var ip = in_addr()
+                guard inet_pton(AF_INET, "10.7.0.1", &ip) == 1 else {
+                    cont.resume(returning: (false, "目标地址无效"))
+                    return
+                }
+                withUnsafeBytes(of: &ip) { req.append(contentsOf: $0) }
+                req.append(UInt8(49152 >> 8))
+                req.append(UInt8(49152 & 0xff))
+                let sSent = req.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+                guard sSent == req.count else {
+                    cont.resume(returning: (false, "SOCKS5 CONNECT 发送失败 errno \(errno)"))
+                    return
+                }
+                var head = [UInt8](repeating: 0, count: 4)
+                guard recv(fd, &head, 4, MSG_WAITALL) == 4, head[0] == 0x05 else {
+                    cont.resume(returning: (false, "SOCKS5 应答读取失败 errno \(errno)"))
+                    return
+                }
+                guard head[1] == 0x00 else {
+                    cont.resume(returning: (false, "SOCKS5 代理连 10.7.0.1:49152 被拒 reply=\(head[1])")))
+                    return
+                }
+                // 吞掉绑定地址剩余字节
+                var extra = 0
+                switch head[3] {
+                case 0x01: extra = 4 + 2
+                case 0x04: extra = 16 + 2
+                case 0x03:
+                    var len: UInt8 = 0
+                    _ = recv(fd, &len, 1, MSG_WAITALL)
+                    extra = Int(len) + 2
+                default: extra = 0
+                }
+                if extra > 0 {
+                    var junk = [UInt8](repeating: 0, count: extra)
+                    _ = recv(fd, &junk, extra, MSG_WAITALL)
+                }
+                cont.resume(returning: (true, "Karing 本地代理 \(proxyPort) 已连通 10.7.0.1:49152"))
             }
         }
     }
