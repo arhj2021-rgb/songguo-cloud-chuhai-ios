@@ -158,7 +158,7 @@ final class LocalGPSController: @unchecked Sendable {
         let direct = await probeLoopbackDirect(timeout: timeout)
         if direct.0 { return direct }
         let socks = await probeKaringSocks5()
-        return (false, direct.1 + "；" + (socks.0 ? "✅ " : "❌ ") + socks.1)
+        return (false, "直连 10.7.0.1 不通；" + (socks.0 ? "✅ " : "❌ ") + socks.1)
     }
 
     private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
