@@ -132,6 +132,7 @@ struct ContentView: View {
         .foregroundColor(.sgInk)
         .preferredColorScheme(.light)
         .task {
+            LocalGPSController.shared.logNetworkDiagnostics()
             model.detectLocalMode()
             model.startPolling()
         }

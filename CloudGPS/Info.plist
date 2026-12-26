@@ -27,6 +27,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于通过本机回环通道连接系统定位服务并修改定位。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于在模拟定位期间保持本机定位会话在后台运行。</string>
 	<key>UIBackgroundModes</key>

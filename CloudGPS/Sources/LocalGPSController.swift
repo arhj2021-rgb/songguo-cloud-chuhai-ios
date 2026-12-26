@@ -174,11 +174,14 @@ final class LocalGPSController: @unchecked Sendable {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
+                    NSLog("SONGGUO_NW ready \(self.host):\(self.port)")
                     finish(true, "回环隧道已连通 \(self.host):\(self.port)")
                 case .failed(let error):
+                    NSLog("SONGGUO_NW failed err=\(String(describing: error))")
                     finish(false, "连接 \(self.host):\(self.port) 失败：\(error.localizedDescription)")
                 case .waiting(let error):
-                    finish(false, "连接 \(self.host):\(self.port) 等待中：\(error.localizedDescription)")
+                    // TUN 建立/本地网络授权期间会短暂 waiting，继续等到超时，不能当场判死。
+                    NSLog("SONGGUO_NW waiting err=\(String(describing: error))")
                 default:
                     break
                 }
@@ -188,6 +191,36 @@ final class LocalGPSController: @unchecked Sendable {
                 finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Clash Mi 已连接并开启 TUN 回环）")
             }
         }
+    }
+
+    /// 输出所有活动接口的 IPv4 地址和掩码，用来确认蜂窝接口网段并验证 Clash Mi TUN 回环。
+    func logNetworkDiagnostics() {
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifap) == 0, let first = ifap else {
+            NSLog("SONGGUO_NET getifaddrs failed errno=\(errno)")
+            return
+        }
+        defer { freeifaddrs(ifap) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            ptr = cur.pointee.ifa_next
+            let flags = Int32(cur.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0, let addr = cur.pointee.ifa_addr, let mask = cur.pointee.ifa_netmask else { continue }
+            let family = Int32(addr.pointee.sa_family)
+            guard family == AF_INET || family == AF_INET6 else { continue }
+            let name = String(cString: cur.pointee.ifa_name)
+            let ip = Self.numericAddress(addr)
+            let netmask = Self.numericAddress(mask)
+            NSLog("SONGGUO_NET \(family == AF_INET ? "v4" : "v6") \(name) ip=\(ip) mask=\(netmask) flags=\(flags)")
+        }
+    }
+
+    private static func numericAddress(_ sa: UnsafeMutablePointer<sockaddr>) -> String {
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let rc = host.withUnsafeMutableBufferPointer { buf in
+            getnameinfo(sa, socklen_t(sa.pointee.sa_len), buf.baseAddress, socklen_t(buf.count), nil, 0, NI_NUMERICHOST)
+        }
+        return rc == 0 ? String(cString: host) : "?"
     }
 
     /// 临时诊断：通过 Karing 本机 mixed 端口（全直连 3065）用 SOCKS5 CONNECT 到 10.7.0.1:49152，
