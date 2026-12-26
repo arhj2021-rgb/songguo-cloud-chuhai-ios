@@ -1,6 +1,7 @@
 import Foundation
 import Libbox
 import NetworkExtension
+import UIKit
 import os
 
 enum Variant {
