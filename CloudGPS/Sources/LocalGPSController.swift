@@ -25,7 +25,7 @@ final class LocalGPSController: @unchecked Sendable {
         static let send: TimeInterval = 15
     }
 
-    private let host = "127.0.0.1"
+    private let host = "10.7.0.1"
     private let port: UInt16 = 49152
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
@@ -212,14 +212,14 @@ final class LocalGPSController: @unchecked Sendable {
                     return lines.joined(separator: "\n")
                 }
                 lines.append("❌ 本机通道已断开：\(error.localizedDescription)")
-                lines.append("ℹ️ iOS 只在连接 Wi‑Fi 时开放新的本机连接：请先连接任意 Wi‑Fi 一次重建通道，建好后关 Wi‑Fi 走 5G 仍可继续控制")
+                lines.append("ℹ️ 请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，然后重试")
                 return lines.joined(separator: "\n")
             }
         }
         let (ok, msg) = await probeLoopback()
         lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
         guard ok else {
-            lines.append("ℹ️ iOS 只在连接 Wi‑Fi 时开放新的本机连接：请先连接任意 Wi‑Fi 一次建立通道，建好后关 Wi‑Fi 走 5G 仍可继续控制")
+            lines.append("ℹ️ 请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，然后重试")
             return lines.joined(separator: "\n")
         }
         do {
@@ -328,7 +328,7 @@ final class LocalGPSController: @unchecked Sendable {
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
-                message: "连接 \(host):\(port) 失败：\(msg)。iOS 只在连接 Wi‑Fi 时开放新的本机连接，请先连接任意 Wi‑Fi 一次建立通道；建好后关 Wi‑Fi 走 5G 仍可继续使用")
+                message: "连接 \(host):\(port) 失败：\(msg)。请确认 Karing 已开启并连接带 loopback-address: 10.7.0.1 的配置，然后重试")
         }
         try await openTunnelIfNeeded(pairing: pairing)
         return pairing
