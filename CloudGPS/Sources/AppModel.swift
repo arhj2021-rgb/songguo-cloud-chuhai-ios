@@ -38,6 +38,7 @@ final class AppModel: ObservableObject {
     private static let simLockedKey = "cg_local_sim_locked_v1"
 
     init() {
+        EMProxyServer.shared.startIfNeeded()
         localPlaces = AppModel.loadLocalPlaces()
         restorePersistedSimState()
     }

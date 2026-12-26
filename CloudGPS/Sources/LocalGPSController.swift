@@ -5,7 +5,7 @@ import IDevice
 import Network
 import Security
 
-/// 本机自签控制端：通过 Clash Mi 的 TUN 回环（loopback-address: 10.7.0.1）
+/// 本机自签控制端：通过 App 内置 EMProxy 回环服务 + Shadowrocket「包含路由 10.7.0.1/32」
 /// 连接 iOS 本机的 remotepairingd（10.7.0.1:49152），挂载 DDI 后走 DVT LocationSimulation
 /// 直接修改整机定位；同一条 VPN 还能同时代理翻墙流量。
 final class LocalGPSController: @unchecked Sendable {
@@ -188,7 +188,7 @@ final class LocalGPSController: @unchecked Sendable {
             }
             connection.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + timeout) {
-                finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Clash Mi 已连接并开启 TUN 回环）")
+                finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」）")
             }
         }
     }
@@ -336,14 +336,14 @@ final class LocalGPSController: @unchecked Sendable {
                     return lines.joined(separator: "\n")
                 }
                 lines.append("❌ 本机通道已断开：\(error.localizedDescription)")
-                lines.append("ℹ️ 请确认 Clash Mi 已连接（保持状态栏 VPN 图标）")
+                lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
                 return lines.joined(separator: "\n")
             }
         }
         let (ok, msg) = await probeLoopback()
         lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
         guard ok else {
-            lines.append("ℹ️ 请确认 Clash Mi 已连接（保持状态栏 VPN 图标）")
+            lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
             return lines.joined(separator: "\n")
         }
         do {
@@ -452,7 +452,7 @@ final class LocalGPSController: @unchecked Sendable {
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
-                message: "连接 \(host):\(port) 失败：\(msg)。请确认 Clash Mi 已连接（保持状态栏 VPN 图标）")
+                message: "连接 \(host):\(port) 失败：\(msg)。请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
         }
         try await openTunnelIfNeeded(pairing: pairing)
         return pairing
@@ -468,7 +468,7 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
-        // 直接连 10.7.0.1:49152，依赖 Clash Mi TUN 的 loopback-address 把连接回环到本机 49152。
+        // 直接连 10.7.0.1:49152，由 App 内置 EMProxy + Shadowrocket「包含路由 10.7.0.1/32」把连接回环到本机 49152。
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
