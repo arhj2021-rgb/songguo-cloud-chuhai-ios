@@ -24,6 +24,7 @@
 	<true/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
+		<string>itms-services</string>
 		<string>sidestore</string>
 		<string>shortcuts</string>
 	</array>
