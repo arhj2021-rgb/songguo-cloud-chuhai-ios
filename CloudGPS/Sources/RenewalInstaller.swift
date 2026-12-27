@@ -244,7 +244,7 @@ final class RenewalInstaller: NSObject, ObservableObject {
     private var generation = 0
     private var running = false
     private let chunkSize: Int64 = 256 * 1024
-    private let maxParallel = 4
+    private let maxParallel = 1
     private let maxAttempts = 8
 
     private override init() {
