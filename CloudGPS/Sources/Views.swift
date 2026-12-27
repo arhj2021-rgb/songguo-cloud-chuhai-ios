@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import UIKit
 
 extension Color {
     static let sgPaper = Color(red: 0.953, green: 0.941, blue: 0.906)
@@ -838,6 +839,69 @@ struct DeviceRowCard: View {
 struct AccountSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showRenewalGuide = false
+    @State private var renewalNotice = ""
+    @State private var showRenewalNotice = false
+
+    private static let expirationFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private var signingInfo: SigningInfo.Snapshot {
+        SigningInfo.load()
+    }
+
+    private var signingBadge: (text: String, color: Color) {
+        let info = signingInfo
+        guard let days = info.daysRemaining else {
+            return ("未检测到", .sgMuted)
+        }
+        if info.isExpired {
+            return ("已过期", .sgErr)
+        }
+        if days <= 2 {
+            return ("剩 \(days) 天", .sgWarn)
+        }
+        return ("剩 \(days) 天", .sgOk)
+    }
+
+    private var signingSummary: String {
+        let info = signingInfo
+        guard let days = info.daysRemaining else {
+            return "当前安装没有签名配置文件（未签名包无法直接安装运行）。"
+        }
+        if info.isExpired {
+            return "免费 Apple ID 签名已过期，请用 SideStore 或电脑重新签名安装。"
+        }
+        if days <= 2 {
+            return "免费 Apple ID 签名快到期了，请尽快手动续签或运行自动续签快捷指令。"
+        }
+        return "免费 Apple ID 签名每 7 天需续签一次；可手动续签，也可按下方步骤配置自动续签。"
+    }
+
+    private func openSideStore() {
+        guard let url = URL(string: "sidestore://"),
+              UIApplication.shared.canOpenURL(url) else {
+            renewalNotice = "手机还没安装 SideStore。请先按下方步骤用电脑 iloader 安装，然后用 SideStore 重装本 App。"
+            showRenewalNotice = true
+            return
+        }
+        UIApplication.shared.open(url)
+    }
+
+    private func openShortcuts() {
+        guard let url = URL(string: "shortcuts://") else { return }
+        UIApplication.shared.open(url)
+    }
+
+    private func copyRenewalGuide() {
+        UIPasteboard.general.string = SigningInfo.renewalGuideText
+        renewalNotice = "自动续签步骤已复制到剪贴板。"
+        showRenewalNotice = true
+    }
 
     private var selfSyncText: String {
         if !model.loggedIn { return "未登录松果账号（本机控制不受影响）" }
@@ -942,6 +1006,74 @@ struct AccountSheet: View {
                     .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
                 }
 
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("签名与自动续签")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.sgMuted)
+                        Spacer()
+                        StatusTag(text: signingBadge.text, color: signingBadge.color)
+                    }
+                    if let expiration = signingInfo.expirationDate {
+                        Text("当前签名有效期至 \(Self.expirationFormatter.string(from: expiration))")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.sgInk)
+                    }
+                    Text(signingSummary)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.sgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("本 App 不能给自己重签：SideStore 负责刷新安装，快捷指令负责定时触发，本地回环 VPN 负责让手机连上自己。")
+                        .font(.system(size: 12))
+                        .foregroundColor(.sgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button {
+                            openSideStore()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                Text("打开 SideStore")
+                            }
+                        }
+                        .buttonStyle(SGSecondaryButtonStyle())
+                        Button {
+                            openShortcuts()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock.arrow.2.circlepath")
+                                Text("打开快捷指令")
+                            }
+                        }
+                        .buttonStyle(SGSecondaryButtonStyle())
+                    }
+                    Button {
+                        copyRenewalGuide()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.on.doc")
+                            Text("复制自动续签步骤")
+                        }
+                    }
+                    .buttonStyle(SGSecondaryButtonStyle())
+                    DisclosureGroup(isExpanded: $showRenewalGuide) {
+                        Text(SigningInfo.renewalGuide)
+                            .font(.system(size: 12))
+                            .foregroundColor(.sgInk)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                            .padding(.top, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        Text("查看自动续签完整步骤")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.sgTeal)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(13)
+                .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
+
                 Text("本机定位由 App 内置的虚拟 MFi 外设 + NMEA 注入直接完成：不需要配对文件，也不需要 Shadowrocket/VPN；纯 5G、关闭 Wi‑Fi 均可用。登录松果账号只用于同步收藏。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
@@ -1005,6 +1137,11 @@ struct AccountSheet: View {
         }
         .background(Color.sgPaper.ignoresSafeArea())
         .foregroundColor(.sgInk)
+        .alert("续签", isPresented: $showRenewalNotice) {
+            Button("好", role: .cancel) { }
+        } message: {
+            Text(renewalNotice)
+        }
     }
 }
 
