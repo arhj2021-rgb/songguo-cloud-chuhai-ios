@@ -239,14 +239,27 @@ final class RenewalInstaller: NSObject, ObservableObject {
     private var running = false
     private let chunkSize: Int64 = 256 * 1024
     private let maxParallel = 1
-    private let maxAttempts = 8
+    private let maxAttempts = 3
+    private let chunkTimeout: TimeInterval = 15
 
     private override init() {
         super.init()
     }
 
+    /// 主线路走 songguo.qd.je（Netlify 代理），失败时自动切 VPS 直连备用线路。
+    static var downloadURLs: [URL] {
+        var list: [URL] = []
+        if let primary = URL(string: "https://songguo.qd.je/cloud-gps/ota/SongguoCloudGPS-latest-signed.ipa") {
+            list.append(primary)
+        }
+        if let backup = URL(string: "http://107.149.103.58/cloud-gps/ota/SongguoCloudGPS-latest-signed.ipa") {
+            list.append(backup)
+        }
+        return list
+    }
+
     static var downloadURL: URL? {
-        URL(string: "https://songguo.qd.je/cloud-gps/ota/SongguoCloudGPS-latest-signed.ipa")
+        downloadURLs.first
     }
 
     private var cachedIPAURL: URL? {
@@ -294,20 +307,38 @@ final class RenewalInstaller: NSObject, ObservableObject {
             self.detail = "正在连接云端获取已重签安装包…"
             UIApplication.shared.isIdleTimerDisabled = true
         }
-        guard let url = Self.downloadURL else {
+        let urls = Self.downloadURLs
+        guard !urls.isEmpty else {
             finishFailure("下载地址无效", gen: gen)
             return
         }
         Task { [weak self] in
             guard let self else { return }
-            await self.runDownload(url: url, gen: gen)
+            await self.runDownload(urls: urls, gen: gen)
         }
     }
 
     // MARK: - 分段下载
 
-    private func runDownload(url: URL, gen: Int) async {
-        do {
+    private func runDownload(urls: [URL], gen: Int) async {
+        var lastError: Error = DownloadError.chunkFailed
+        for (index, url) in urls.enumerated() {
+            if Task.isCancelled { return }
+            let isBackup = index > 0
+            if isBackup {
+                update(gen: gen, progress: 0, detail: "主线路不稳定，正在切换备用直连线路下载…")
+            }
+            do {
+                try await download(from: url, gen: gen)
+                return
+            } catch {
+                lastError = error
+            }
+        }
+        finishFailure("下载失败：\(downloadErrorText(lastError))", gen: gen)
+    }
+
+    private func download(from url: URL, gen: Int) async throws {
             let probe = try await probe(url: url)
             if let whole = probe.wholeFile {
                 try await finish(ipaData: whole, gen: gen)
@@ -369,16 +400,13 @@ final class RenewalInstaller: NSObject, ObservableObject {
             }
             if failed { throw DownloadError.chunkFailed }
             try await finish(ipaData: buffer, gen: gen)
-        } catch {
-            finishFailure("下载失败：\(downloadErrorText(error))", gen: gen)
-        }
     }
 
     private func probe(url: URL) async throws -> (totalBytes: Int64, wholeFile: Data?) {
         var request = URLRequest(url: url)
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.timeoutInterval = 25
+        request.timeoutInterval = chunkTimeout
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse }
         if http.statusCode == 206 {
@@ -417,7 +445,7 @@ final class RenewalInstaller: NSObject, ObservableObject {
         var request = URLRequest(url: url)
         request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.timeoutInterval = 25
+        request.timeoutInterval = chunkTimeout
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse }
         guard http.statusCode == 206 || http.statusCode == 200 else { throw DownloadError.http(http.statusCode) }
