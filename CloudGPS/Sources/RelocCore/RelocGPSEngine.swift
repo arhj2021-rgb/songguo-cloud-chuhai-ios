@@ -38,6 +38,8 @@ final class RelocGPSEngine: ObservableObject {
     private var signer: RLMFiSigner?
     private var currentTarget: TargetLocation?
     private var watchdogTask: Task<Void, Never>?
+    private var postRefreshRecoveryTask: Task<Void, Never>?
+    private var lastAuthStatus: CLAuthorizationStatus?
     private var manualStopping = false
 
     private var snapshotLinkReady = false
@@ -105,6 +107,8 @@ final class RelocGPSEngine: ObservableObject {
         manualStopping = true
         watchdogTask?.cancel()
         watchdogTask = nil
+        postRefreshRecoveryTask?.cancel()
+        postRefreshRecoveryTask = nil
         let active = session
         session = nil
         active?.stop()
@@ -123,6 +127,8 @@ final class RelocGPSEngine: ObservableObject {
         manualStopping = true
         watchdogTask?.cancel()
         watchdogTask = nil
+        postRefreshRecoveryTask?.cancel()
+        postRefreshRecoveryTask = nil
         let active = session
         session = nil
         active?.stop()
@@ -181,6 +187,10 @@ final class RelocGPSEngine: ObservableObject {
         }
 
         keepAlive?.prepareForSession()
+        lastAuthStatus = keepAlive?.authorizationStatus
+        keepAlive?.onForegroundResume = { [weak self] in
+            Task { @MainActor in self?.handleWillEnterForeground() }
+        }
 
         let newSession = AccessoryLocationSession(
             id: id,
@@ -272,10 +282,11 @@ final class RelocGPSEngine: ObservableObject {
 
     private func handleLocationRequested(sessionID id: UUID) {
         guard sessionID == id, isRunning else { return }
+        needsLocationServiceRefresh = false
         appendLog("location_requested(0xFFFA) active_sentences=\(snapshotActiveSentences.count)")
         if !isConfirmed {
             statusText = "系统已订阅外设定位，正在注入定位数据…"
-            session?.triggerFastBurst(seconds: 15.0)
+            session?.triggerFastBurst(seconds: 20.0)
         }
         scheduleWatchdog()
     }
@@ -305,14 +316,68 @@ final class RelocGPSEngine: ObservableObject {
 
     private func handleAuthorizationChange(_ status: CLAuthorizationStatus) {
         guard isRunning else { return }
+        let previous = lastAuthStatus
+        lastAuthStatus = status
         appendLog("cl_auth=\(status.rawValue)")
         if status == .denied || status == .restricted {
             statusText = "定位权限被拒绝：请到 设置 → 隐私与安全性 → 定位服务 允许本应用"
             needsLocationServiceRefresh = false
         } else if status == .authorizedWhenInUse || status == .authorizedAlways {
-            if !isConfirmed && snapshotActiveSentences.isEmpty {
+            let recovered = (previous == .denied || previous == .restricted)
+            if recovered {
+                // 系统定位服务“关闭→重新打开”后，locationd 需要重新订阅虚拟外设。
+                appendLog("cl_auth_recovered_retry")
+                keepAlive?.refreshAfterLocationToggle()
+                session?.wakeForImmediateReconnect()
+                session?.triggerFastBurst(seconds: 25.0)
+                keepAlive?.nudgeLocationSubscription()
+                statusText = "定位服务已重新打开，正在恢复外设定位…"
+                schedulePostRefreshRecovery()
+            } else if !isConfirmed && snapshotActiveSentences.isEmpty {
                 statusText = "已获得定位权限，等待系统订阅外设定位…"
             }
+        }
+    }
+
+    private func handleWillEnterForeground() {
+        guard isRunning, !isConfirmed else { return }
+        appendLog("app_foreground_retry")
+        keepAlive?.refreshAfterLocationToggle()
+        session?.wakeForImmediateReconnect()
+        session?.triggerFastBurst(seconds: 20.0)
+        keepAlive?.nudgeLocationSubscription()
+        schedulePostRefreshRecovery()
+    }
+
+    /// 定位服务关闭再打开后，按原版 Reloc 的恢复节奏逐级重试：
+    /// 重新激活后台定位会话 → 加强 NMEA 注入 → 重建 iAP2 链路，仍不成功则重新显示刷新提示。
+    private func schedulePostRefreshRecovery() {
+        postRefreshRecoveryTask?.cancel()
+        let id = sessionID
+        postRefreshRecoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            self.appendLog("post_refresh_nudge")
+            self.keepAlive?.refreshAfterLocationToggle()
+            self.keepAlive?.nudgeLocationSubscription()
+
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            self.appendLog("post_refresh_burst")
+            self.session?.triggerFastBurst(seconds: 20.0)
+            self.keepAlive?.nudgeLocationSubscription()
+
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            self.appendLog("post_refresh_reconnect")
+            self.session?.requestLinkReconnect(reason: "post_refresh_retry")
+            self.keepAlive?.nudgeLocationSubscription()
+
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            self.needsLocationServiceRefresh = true
+            self.statusText = "需要刷新定位服务：设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开"
+            self.appendLog("post_refresh_still_blocked")
         }
     }
 
@@ -359,6 +424,8 @@ final class RelocGPSEngine: ObservableObject {
             needsLocationServiceRefresh = false
             watchdogTask?.cancel()
             watchdogTask = nil
+            postRefreshRecoveryTask?.cancel()
+            postRefreshRecoveryTask = nil
             session?.markCoreLocationConfirmed(true)
             keepAlive?.endTransientBackgroundBridge()
             statusText = "外设定位已生效 ✓"
@@ -397,6 +464,7 @@ final class RelocGPSEngine: ObservableObject {
             guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
                 self.needsLocationServiceRefresh = true
+                self.keepAlive?.beginTransientBackgroundBridge(reason: "Songguo.LocationRefresh")
                 self.statusText = "需要刷新定位服务：设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开"
                 self.appendLog("needs_location_service_refresh")
             }
