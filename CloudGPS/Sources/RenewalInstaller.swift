@@ -478,25 +478,11 @@ final class RenewalInstaller: NSObject, ObservableObject {
             guard ok else { return }
             self.state = .installing
             self.progress = 1
-            self.detail = "已下载 \(String(format: "%.1f", Double(size) / 1_048_576.0)) MB，正在启动本机安装服务…"
-            do {
-                _ = try LocalIPAServer.shared.start(ipaURL: cached)
-                guard LocalIPAServer.shared.ipaURLString != nil else {
-                    self.state = .failed("没有检测到本机 Wi‑Fi 地址：请先连接 Wi‑Fi 后再试。")
-                    self.detail = "没有检测到本机 Wi‑Fi 地址：请先连接 Wi‑Fi 后再试。"
-                    UIApplication.shared.isIdleTimerDisabled = false
-                    return
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                    self?.detail = "正在通过云端描述文件唤起系统安装确认：请点「安装」。"
-                    self?.openSystemInstall()
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
-                    UIApplication.shared.isIdleTimerDisabled = false
-                }
-            } catch {
-                self.state = .failed("本机安装服务启动失败：\(error.localizedDescription)")
-                self.detail = "本机安装服务启动失败：\(error.localizedDescription)"
+            self.detail = "已下载 \(String(format: "%.1f", Double(size) / 1_048_576.0)) MB，正在唤起系统安装确认…"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.openSystemInstall()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
@@ -507,13 +493,12 @@ final class RenewalInstaller: NSObject, ObservableObject {
             DispatchQueue.main.async { [weak self] in self?.openSystemInstall() }
             return
         }
-        guard let ipaString = LocalIPAServer.shared.ipaURLString else {
-            detail = "没有检测到本机 Wi‑Fi 地址：请先连接 Wi‑Fi 后再试。"
-            return
-        }
         let bundleID = Bundle.main.bundleIdentifier ?? "com.songguo.cloudgps"
         let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
         let title = "松果网络 iOS 自签版"
+        // 系统安装包直接从公网 HTTPS 下载（manifest.php 通过上传时生成的 sidecar 读取新包 build）。
+        // 这样系统安装阶段不再依赖本机 HTTP 服务，App 可以退到后台让 installcoordinationd 正常终止并替换旧进程。
+        let ipaString = "https://songguo.qd.je/cloud-gps/ota/SongguoCloudGPS-latest-signed.ipa"
         let manifest = "https://songguo.qd.je/cloud-gps/ota/manifest.php"
             + "?bundle=\(urlEncode(bundleID))"
             + "&version=\(urlEncode(version))"
@@ -527,7 +512,12 @@ final class RenewalInstaller: NSObject, ObservableObject {
         UIApplication.shared.open(url, options: [:]) { [weak self] ok in
             DispatchQueue.main.async {
                 if ok {
-                    self?.detail = "已唤起系统安装确认：请点「安装」，保持本 App 在前台直到安装完成。"
+                    self?.detail = "已唤起系统安装确认：请点「安装」，App 会自动退到后台完成替换。"
+                    // 前台 App 的 terminationResistance 是 Interactive，系统安装请求只有 NonInteractive，无法杀掉前台 App。
+                    // 唤起系统确认后主动把自身切到后台，让系统能正常终止旧进程并完成安装。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                        UIApplication.shared.perform(Selector(("suspend")))
+                    }
                 } else {
                     self?.detail = "系统没有接管本机安装链接，请稍后重试。"
                 }

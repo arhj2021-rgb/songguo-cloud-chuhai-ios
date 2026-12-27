@@ -45,9 +45,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: SongguoCloudGPS.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "2.3.4"
-        CURRENT_PROJECT_VERSION: "40"
+        MARKETING_VERSION: "2.3.5"
+        CURRENT_PROJECT_VERSION: "42"
         OTHER_LDFLAGS: "$(inherited) -licucore"
+
 
 
 
