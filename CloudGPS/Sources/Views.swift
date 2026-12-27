@@ -1045,7 +1045,7 @@ struct AccountSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("新版 App 内置本机安装器：从云端下载已重签的安装包（约 2～3MB），再通过本机 127.0.0.1 直装，不需要 SideStore、回环 VPN 或电脑。")
+                    Text("新版 App 内置本机安装器：从云端下载已重签的安装包（约 2～3MB），再由云端描述文件引导系统从本机安装，不需要 SideStore、回环 VPN 或电脑。")
                         .font(.system(size: 12))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)

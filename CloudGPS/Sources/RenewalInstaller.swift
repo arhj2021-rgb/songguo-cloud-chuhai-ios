@@ -1,16 +1,21 @@
 import Combine
+import Darwin
 import Foundation
 import Network
+import Security
 import UIKit
 
-/// 本机 OTA 安装服务：App 自己下载云端已重签的 IPA 到沙盒，再通过 127.0.0.1 提供
-/// manifest.plist / app.ipa 供系统 itunesstored 安装，避免依赖电脑和第三方签名工具。
+/// 本机 OTA 安装服务：App 自己下载云端已重签的 IPA 到沙盒，再通过本机 Wi-Fi 地址
+/// 提供给系统 itunesstored 安装。描述文件必须由外部 HTTPS 主机下发（iOS 拒绝本机地址的
+/// manifest URL），清单里的 IPA 地址可以指回本机。
 final class LocalIPAServer {
     static let shared = LocalIPAServer()
 
     private let queue = DispatchQueue(label: "com.songguo.cloudgps.localipa")
     private var listener: NWListener?
-    private var port: UInt16 = 18080
+    private(set) var port: UInt16 = 18080
+    private(set) var localIPAddress: String = ""
+    private(set) var token: String = ""
     private var ipaURL: URL?
     private var ready = false
     private(set) var lastRequest: String = ""
@@ -19,6 +24,12 @@ final class LocalIPAServer {
 
     func start(ipaURL: URL, preferredPort: UInt16 = 18080) throws -> UInt16 {
         self.ipaURL = ipaURL
+        if let ip = Self.currentPrivateIPv4() {
+            localIPAddress = ip
+        }
+        if token.isEmpty {
+            token = Self.randomToken()
+        }
         if ready { return port }
         if listener != nil {
             // 已经在启动或运行中，沿用当前端口
@@ -27,10 +38,8 @@ final class LocalIPAServer {
         var lastError: Error?
         for candidate in UInt16(preferredPort)...UInt16(preferredPort &+ 8) {
             guard let nwPort = NWEndpoint.Port(rawValue: candidate) else { continue }
-            let params = NWParameters.tcp
-            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host("127.0.0.1"), port: nwPort)
             do {
-                let l = try NWListener(using: params)
+                let l = try NWListener(using: .tcp, on: nwPort)
                 l.newConnectionHandler = { [weak self] connection in
                     self?.handle(connection)
                 }
@@ -66,16 +75,9 @@ final class LocalIPAServer {
         ipaURL = nil
     }
 
-    var manifestURL: URL? {
-        URL(string: "http://127.0.0.1:\(port)/manifest.plist")
-    }
-
-    var installURL: URL? {
-        guard let manifestURL,
-              let encoded = manifestURL.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
-            return nil
-        }
-        return URL(string: "itms-services://?action=download-manifest&url=\(encoded)")
+    var ipaURLString: String? {
+        guard !localIPAddress.isEmpty, !token.isEmpty else { return nil }
+        return "http://\(localIPAddress):\(port)/\(token)/app.ipa"
     }
 
     private func handle(_ connection: NWConnection) {
@@ -103,7 +105,7 @@ final class LocalIPAServer {
     }
 
     private func respond(method: String, path: String, rangeHeader: String?, connection: NWConnection) {
-        if path == "/app.ipa" {
+        if !token.isEmpty, path == "/\(token)/app.ipa" {
             guard let ipaURL, let data = try? Data(contentsOf: ipaURL), !data.isEmpty else {
                 send(status: "404 Not Found", type: "text/plain", body: Data("ipa missing".utf8), method: method, connection: connection)
                 return
@@ -126,63 +128,55 @@ final class LocalIPAServer {
             return
         }
 
-        if path == "/manifest.plist" {
-            let bundleID = Bundle.main.bundleIdentifier ?? "com.songguo.cloudgps"
-            let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
-            let title = "松果网络 iOS 自签版"
-            let ipa = "http://127.0.0.1:\(port)/app.ipa"
-            let xml = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-            <plist version="1.0">
-            <dict>
-              <key>items</key>
-              <array>
-                <dict>
-                  <key>assets</key>
-                  <array>
-                    <dict>
-                      <key>kind</key>
-                      <string>software-package</string>
-                      <key>url</key>
-                      <string>\(ipa)</string>
-                    </dict>
-                  </array>
-                  <key>metadata</key>
-                  <dict>
-                    <key>bundle-identifier</key>
-                    <string>\(bundleID)</string>
-                    <key>bundle-version</key>
-                    <string>\(version)</string>
-                    <key>kind</key>
-                    <string>software</string>
-                    <key>title</key>
-                    <string>\(title)</string>
-                  </dict>
-                </dict>
-              </array>
-            </dict>
-            </plist>
-            """
-            send(status: "200 OK", type: "application/xml", body: Data(xml.utf8), method: method, connection: connection)
-            return
-        }
-
-        if path == "/install" || path == "/" {
-            let html = """
-            <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>松果网络本机安装</title></head><body style="font-family:-apple-system;padding:24px">
-            <h2>松果网络本机安装</h2>
-            <p>正在唤起系统安装确认，请点「安装」。</p>
-            <p><a href="itms-services://?action=download-manifest&url=http%3A%2F%2F127.0.0.1%3A\(port)%2Fmanifest.plist">点这里重新唤起安装</a></p>
-            <script>location.href='itms-services://?action=download-manifest&url=http%3A%2F%2F127.0.0.1%3A\(port)%2Fmanifest.plist';</script>
-            </body></html>
-            """
-            send(status: "200 OK", type: "text/html; charset=utf-8", body: Data(html.utf8), method: method, connection: connection)
-            return
-        }
-
         send(status: "404 Not Found", type: "text/plain", body: Data("not found".utf8), method: method, connection: connection)
+    }
+
+    private static func randomToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255) }
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 当前可用的私有 IPv4 地址：优先 Wi‑Fi (en0)，其次热点桥接/蜂窝。
+    private static func currentPrivateIPv4() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        var candidates: [(name: String, ip: String)] = []
+        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let entry = pointer.pointee
+            guard let addr = entry.ifa_addr else { continue }
+            guard Int32(addr.pointee.sa_family) == AF_INET else { continue }
+            let flags = Int32(entry.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let result = getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+            guard result == 0 else { continue }
+            let ip = String(cString: host)
+            guard isPrivateIPv4(ip) else { continue }
+            candidates.append((String(cString: entry.ifa_name), ip))
+        }
+        func rank(_ name: String) -> Int {
+            if name == "en0" { return 0 }
+            if name.hasPrefix("bridge") || name.hasPrefix("en") { return 1 }
+            return 2
+        }
+        return candidates.sorted { rank($0.name) < rank($1.name) }.first?.ip
+    }
+
+    private static func isPrivateIPv4(_ ip: String) -> Bool {
+        var addr = in_addr()
+        guard inet_pton(AF_INET, ip, &addr) == 1 else { return false }
+        let value = UInt32(bigEndian: addr.s_addr)
+        let first = (value >> 24) & 0xFF
+        let second = (value >> 16) & 0xFF
+        if first == 10 { return true }
+        if first == 192 && second == 168 { return true }
+        if first == 172 && (16...31).contains(second) { return true }
+        if first == 100 && (64...127).contains(second) { return true }
+        return false
     }
 
     private func send(status: String, type: String, body: Data, method: String, connection: NWConnection) {
@@ -459,8 +453,14 @@ final class RenewalInstaller: NSObject, ObservableObject {
             self.detail = "已下载 \(String(format: "%.1f", Double(size) / 1_048_576.0)) MB，正在启动本机安装服务…"
             do {
                 _ = try LocalIPAServer.shared.start(ipaURL: cached)
+                guard LocalIPAServer.shared.ipaURLString != nil else {
+                    self.state = .failed("没有检测到本机 Wi‑Fi 地址：请先连接 Wi‑Fi 后再试。")
+                    self.detail = "没有检测到本机 Wi‑Fi 地址：请先连接 Wi‑Fi 后再试。"
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    return
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                    self?.detail = "正在唤起系统安装确认：请点「安装」。"
+                    self?.detail = "正在通过云端描述文件唤起系统安装确认：请点「安装」。"
                     self?.openSystemInstall()
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
@@ -479,25 +479,37 @@ final class RenewalInstaller: NSObject, ObservableObject {
             DispatchQueue.main.async { [weak self] in self?.openSystemInstall() }
             return
         }
-        if let url = LocalIPAServer.shared.installURL, UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url, options: [:]) { [weak self] ok in
-                DispatchQueue.main.async {
-                    if ok {
-                        self?.detail = "已唤起系统安装确认：请点「安装」，保持本 App 在前台直到安装完成。"
-                    } else {
-                        self?.detail = "系统没有接管本机安装链接，请点「网页直装（备用）」。"
-                    }
+        guard let ipaString = LocalIPAServer.shared.ipaURLString else {
+            detail = "没有检测到本机 Wi‑Fi 地址：请先连接 Wi‑Fi 后再试。"
+            return
+        }
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.songguo.cloudgps"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        let title = "松果网络 iOS 自签版"
+        let manifest = "https://songguo.qd.je/cloud-gps/ota/manifest.php"
+            + "?bundle=\(urlEncode(bundleID))"
+            + "&version=\(urlEncode(version))"
+            + "&title=\(urlEncode(title))"
+            + "&url=\(urlEncode(ipaString))"
+        let link = "itms-services://?action=download-manifest&url=\(urlEncode(manifest))"
+        guard let url = URL(string: link) else {
+            detail = "无法生成本机安装链接。"
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { [weak self] ok in
+            DispatchQueue.main.async {
+                if ok {
+                    self?.detail = "已唤起系统安装确认：请点「安装」，保持本 App 在前台直到安装完成。"
+                } else {
+                    self?.detail = "系统没有接管本机安装链接，请稍后重试。"
                 }
             }
-        } else if let manifest = LocalIPAServer.shared.manifestURL,
-                  let encoded = manifest.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-                  let url = URL(string: "itms-services://?action=download-manifest&url=\(encoded)") {
-            UIApplication.shared.open(url, options: [:]) { _ in }
-        } else {
-            DispatchQueue.main.async {
-                self.detail = "无法生成本机安装链接。"
-            }
         }
+    }
+
+    private func urlEncode(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     // MARK: - 状态与文案
