@@ -387,14 +387,14 @@ final class RelocGPSEngine: ObservableObject {
                 self.appendLog("lock_watchdog_nudge_1")
             }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled, let self, self.sessionID == id, self.isRunning else { return }
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
                 self.session?.triggerFastBurst(seconds: 10.0)
                 self.keepAlive?.nudgeLocationSubscription()
                 self.appendLog("lock_watchdog_nudge_2")
             }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled, let self, self.sessionID == id, self.isRunning else { return }
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
                 self.needsLocationServiceRefresh = true
                 self.statusText = "需要刷新定位服务：设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开"
