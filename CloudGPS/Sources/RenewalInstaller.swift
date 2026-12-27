@@ -272,53 +272,25 @@ final class RenewalInstaller: NSObject, ObservableObject {
     }
 
     func install() {
-        // 如果已经下载完成且停在“再次唤起本机安装”，直接重新打开系统安装确认。
-        if state == .installing, !running, let cached = cachedIPAURL,
-           let attrs = try? FileManager.default.attributesOfItem(atPath: cached.path),
-           let size = (attrs[.size] as? NSNumber)?.int64Value, size > 500_000 {
-            DispatchQueue.main.async {
-                do {
-                    _ = try LocalIPAServer.shared.start(ipaURL: cached)
-                    self.detail = "正在唤起系统安装确认：请点「安装」。"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                        self?.openSystemInstall()
-                    }
-                } catch {
-                    self.state = .failed("本机安装服务启动失败：\(error.localizedDescription)")
-                    self.detail = "本机安装服务启动失败：\(error.localizedDescription)"
-                }
-            }
-            return
-        }
-
-        let gen: Int = {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !running else { return -1 }
-            running = true
-            generation += 1
-            return generation
-        }()
-        guard gen > 0 else { return }
-
         DispatchQueue.main.async {
-            self.state = .downloading
-            self.progress = 0
-            self.detail = "正在连接云端获取已重签安装包…"
+            if self.state == .installing {
+                self.openSystemInstall()
+                return
+            }
+            self.state = .installing
+            self.progress = 1
+            self.detail = "正在唤起系统安装确认：请点「安装」，App 会自动退到后台完成替换。"
             UIApplication.shared.isIdleTimerDisabled = true
-        }
-        let urls = Self.downloadURLs
-        guard !urls.isEmpty else {
-            finishFailure("下载地址无效", gen: gen)
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            await self.runDownload(urls: urls, gen: gen)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.openSystemInstall()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
         }
     }
 
-    // MARK: - 分段下载
+    // MARK: - 下载（保留旧分段下载实现，当前安装链路直接由系统下载公网 HTTPS 安装包）
 
     private func runDownload(urls: [URL], gen: Int) async {
         var lastError: Error = DownloadError.chunkFailed
