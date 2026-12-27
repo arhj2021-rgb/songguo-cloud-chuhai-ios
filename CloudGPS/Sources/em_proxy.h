@@ -46,3 +46,10 @@ int stop_emotional_damage(void);
  * 0 on success, -1 on failure
  */
 int test_emotional_damage(int timeout);
+
+// Reloc virtual accessory core (Objective-C)
+#import "RelocCore/RLASN1DER.h"
+#import "RelocCore/RLMFiSigner.h"
+#import "RelocCore/RLStreamSocket.h"
+#import "RelocCore/RLIAP2Wire.h"
+#import "RelocCore/RLVirtualAccessoryTransport.h"

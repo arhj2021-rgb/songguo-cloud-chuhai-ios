@@ -30,7 +30,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于通过本机回环通道连接系统定位服务并修改定位。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>用于在模拟定位期间保持本机定位会话在后台运行。</string>
+	<string>用于在模拟定位期间保持本机外设定位会话在后台运行。</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>用于在模拟定位期间通过本机虚拟外设持续提供目标位置，并在 App 转入后台时保持会话。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>
