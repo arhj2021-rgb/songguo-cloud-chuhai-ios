@@ -903,6 +903,22 @@ struct AccountSheet: View {
         showRenewalNotice = true
     }
 
+    private func openWebInstall() {
+        guard let url = SigningInfo.webInstallURL else {
+            renewalNotice = "网页直装链接无效。"
+            showRenewalNotice = true
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { ok in
+            if !ok {
+                DispatchQueue.main.async {
+                    renewalNotice = "系统没有接管 itms-services 链接，请确认已连接网络后重试。"
+                    showRenewalNotice = true
+                }
+            }
+        }
+    }
+
     private var selfSyncText: String {
         if !model.loggedIn { return "未登录松果账号（本机控制不受影响）" }
         if model.cloudSelfMatched { return "已与云端一对一匹配 · 在线" }
@@ -1023,10 +1039,19 @@ struct AccountSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("本 App 不能给自己重签：SideStore 负责刷新安装，快捷指令负责定时触发，本地回环 VPN 负责让手机连上自己。")
+                    Text("本 App 不能直接给自己重签；正在验证「云端重签 + 网页直装」一体方案，下方的网页直装按钮用于真机验证系统覆盖安装。")
                         .font(.system(size: 12))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        openWebInstall()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.app")
+                            Text("网页直装（测试）")
+                        }
+                    }
+                    .buttonStyle(SGSecondaryButtonStyle())
                     HStack(spacing: 8) {
                         Button {
                             openSideStore()

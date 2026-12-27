@@ -83,4 +83,15 @@ SideStore 右上角登录同一 Apple ID；把「松果网络 iOS 自签版」�
 """
 
     static var renewalGuideText: String { renewalGuide }
+
+    /// 云端重签后的自安装清单（HTTPS + itms-services）。
+    static let webInstallManifestURL = "https://songguo.qd.je/cloud-gps/ota/manifest.plist"
+
+    static var webInstallURL: URL? {
+        let allowed = CharacterSet.alphanumerics
+        guard let encoded = webInstallManifestURL.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            return nil
+        }
+        return URL(string: "itms-services://?action=download-manifest&url=\(encoded)")
+    }
 }
