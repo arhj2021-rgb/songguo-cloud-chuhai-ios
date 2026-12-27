@@ -1,5 +1,4 @@
 import Foundation
-import EMProxy
 
 /// 在松果 App 进程内起一个本地 WireGuard 回环服务（127.0.0.1:51820）。
 /// Shadowrocket 开启「包含路由 10.7.0.1/32」后会作为自带的 WireGuard EMP 客户端连到这里，

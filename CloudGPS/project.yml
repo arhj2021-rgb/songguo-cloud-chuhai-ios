@@ -40,6 +40,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.songguo.cloudgps
         PRODUCT_NAME: SongguoCloudGPS
         INFOPLIST_FILE: Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/em_proxy.h
         GENERATE_INFOPLIST_FILE: "NO"
         CODE_SIGN_ENTITLEMENTS: SongguoCloudGPS.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
