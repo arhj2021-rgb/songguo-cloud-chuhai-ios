@@ -842,6 +842,7 @@ struct AccountSheet: View {
     @State private var showRenewalGuide = false
     @State private var renewalNotice = ""
     @State private var showRenewalNotice = false
+    @StateObject private var installer = RenewalInstaller.shared
 
     private static let expirationFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -852,6 +853,11 @@ struct AccountSheet: View {
 
     private var signingInfo: SigningInfo.Snapshot {
         SigningInfo.load()
+    }
+
+    private var installerIsFailed: Bool {
+        if case .failed = installer.state { return true }
+        return false
     }
 
     private var signingBadge: (text: String, color: Color) {
@@ -1039,16 +1045,36 @@ struct AccountSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("本 App 不能直接给自己重签；正在验证「云端重签 + 网页直装」一体方案，下方的网页直装按钮用于真机验证系统覆盖安装。")
+                    Text("新版 App 内置本机安装器：从云端下载已重签的安装包（约 2～3MB），再通过本机 127.0.0.1 直装，不需要 SideStore、回环 VPN 或电脑。")
                         .font(.system(size: 12))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        installer.install()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if installer.state == .downloading {
+                                ProgressView().scaleEffect(0.7)
+                            } else {
+                                Image(systemName: "arrow.down.circle.fill")
+                            }
+                            Text(installer.state == .downloading ? "正在下载安装包…" : (installer.state == .installing ? "再次唤起本机安装" : "一键下载并本机安装"))
+                        }
+                    }
+                    .buttonStyle(SGPrimaryButtonStyle())
+                    .disabled(installer.state == .downloading)
+                    if !installer.detail.isEmpty {
+                        Text(installer.detail)
+                            .font(.system(size: 12))
+                            .foregroundColor(installerIsFailed ? .sgErr : .sgMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Button {
                         openWebInstall()
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.down.app")
-                            Text("网页直装（测试）")
+                            Text("网页直装（备用）")
                         }
                     }
                     .buttonStyle(SGSecondaryButtonStyle())
