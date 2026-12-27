@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import UIKit
 
 /// 松果网络 iOS 自签版 —— 本机外设定位引擎。
 ///
@@ -39,8 +40,15 @@ final class RelocGPSEngine: ObservableObject {
     private var currentTarget: TargetLocation?
     private var watchdogTask: Task<Void, Never>?
     private var postRefreshRecoveryTask: Task<Void, Never>?
+    private var refreshCountdownTask: Task<Void, Never>?
+    private var locationStopDebounceTask: Task<Void, Never>?
+    private var pendingSettingsJumpTask: Task<Void, Never>?
     private var lastAuthStatus: CLAuthorizationStatus?
     private var manualStopping = false
+    private var isLocationRefreshGuideActive = false
+    private var locationRefreshSawDisabled = false
+    private var locationRefreshRetryCount = 0
+    private static let refreshCountdownSeconds = 18
 
     private var snapshotLinkReady = false
     private var snapshotIdentified = false
@@ -49,7 +57,13 @@ final class RelocGPSEngine: ObservableObject {
     private var snapshotPacketsAcknowledged = 0
     private var lastError: String?
 
-    private init() {}
+    private init() {
+        LocationRefreshPresenter.shared.onGuideClosed = { [weak self] in
+            Task { @MainActor in
+                self?.handleRefreshGuideClosed()
+            }
+        }
+    }
 
     // MARK: - MFi signer
 
@@ -105,6 +119,8 @@ final class RelocGPSEngine: ObservableObject {
 
     func stop() {
         manualStopping = true
+        cancelRefreshGuideTasks()
+        teardownRefreshGuide()
         watchdogTask?.cancel()
         watchdogTask = nil
         postRefreshRecoveryTask?.cancel()
@@ -125,6 +141,8 @@ final class RelocGPSEngine: ObservableObject {
 
     private func stopInternal(resetStatus: Bool) {
         manualStopping = true
+        cancelRefreshGuideTasks()
+        teardownRefreshGuide()
         watchdogTask?.cancel()
         watchdogTask = nil
         postRefreshRecoveryTask?.cancel()
@@ -146,6 +164,22 @@ final class RelocGPSEngine: ObservableObject {
             statusText = "已停止外设定位"
         }
         manualStopping = false
+    }
+
+    private func cancelRefreshGuideTasks() {
+        refreshCountdownTask?.cancel()
+        refreshCountdownTask = nil
+        locationStopDebounceTask?.cancel()
+        locationStopDebounceTask = nil
+        pendingSettingsJumpTask?.cancel()
+        pendingSettingsJumpTask = nil
+    }
+
+    private func teardownRefreshGuide() {
+        LocationRefreshPresenter.shared.teardown()
+        isLocationRefreshGuideActive = false
+        locationRefreshSawDisabled = false
+        locationRefreshRetryCount = 0
     }
 
     private func startSession(target: TargetLocation, signer: RLMFiSigner) {
@@ -284,6 +318,21 @@ final class RelocGPSEngine: ObservableObject {
         guard sessionID == id, isRunning else { return }
         needsLocationServiceRefresh = false
         appendLog("location_requested(0xFFFA) active_sentences=\(snapshotActiveSentences.count)")
+        if isLocationRefreshGuideActive {
+            if locationRefreshSawDisabled {
+                refreshCountdownTask?.cancel()
+                refreshCountdownTask = nil
+                LocationRefreshPresenter.shared.updateLocationRefresh(
+                    step: 3,
+                    headline: L10n.tr("pip.step3.subscribed.headline"),
+                    subtitle: L10n.tr("pip.step3.subscribed.subtitle")
+                )
+                session?.triggerFastBurst(seconds: 25.0)
+                statusText = "系统已重新订阅外设定位，正在等待生效…"
+                scheduleGuidePostRefreshRecoveryWatchdog()
+            }
+            return
+        }
         if !isConfirmed {
             statusText = "系统已订阅外设定位，正在注入定位数据…"
             session?.triggerFastBurst(seconds: 20.0)
@@ -296,13 +345,27 @@ final class RelocGPSEngine: ObservableObject {
         appendLog("location_stopped_by_system(0xFFFC)")
         isConfirmed = false
         session?.markCoreLocationConfirmed(false)
+        if isLocationRefreshGuideActive {
+            guard !locationRefreshSawDisabled else { return }
+            locationStopDebounceTask?.cancel()
+            locationStopDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard !Task.isCancelled, let self, self.isLocationRefreshGuideActive,
+                      !self.locationRefreshSawDisabled, self.isRunning,
+                      self.snapshotActiveSentences.isEmpty else { return }
+                self.locationRefreshSawDisabled = true
+                self.startLocationRefreshCountdown()
+            }
+            return
+        }
         if !needsLocationServiceRefresh {
             statusText = "系统暂停了定位订阅，正在自动恢复…"
         }
         // 系统关闭再打开定位服务后会产生一次 0xFFFC -> 0xFFFA；短暂延迟后轻推恢复订阅。
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard let self, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            guard let self, self.sessionID == id, self.isRunning, !self.isConfirmed,
+                  !self.isLocationRefreshGuideActive else { return }
             self.keepAlive?.nudgeLocationSubscription()
             self.appendLog("auto_subscription_recovery_nudge")
         }
@@ -319,6 +382,34 @@ final class RelocGPSEngine: ObservableObject {
         let previous = lastAuthStatus
         lastAuthStatus = status
         appendLog("cl_auth=\(status.rawValue)")
+
+        if isLocationRefreshGuideActive {
+            if status == .denied || status == .restricted {
+                locationStopDebounceTask?.cancel()
+                locationStopDebounceTask = nil
+                if !locationRefreshSawDisabled {
+                    locationRefreshSawDisabled = true
+                    startLocationRefreshCountdown()
+                }
+            } else if locationRefreshSawDisabled,
+                      let previous,
+                      (previous == .denied || previous == .restricted),
+                      (status == .authorizedAlways || status == .authorizedWhenInUse) {
+                refreshCountdownTask?.cancel()
+                refreshCountdownTask = nil
+                LocationRefreshPresenter.shared.updateLocationRefresh(
+                    step: 3,
+                    headline: L10n.tr("pip.step3.reopened.headline"),
+                    subtitle: L10n.tr("pip.step3.reopened.subtitle")
+                )
+                session?.triggerFastBurst(seconds: 25.0)
+                statusText = "定位服务已重新打开，正在恢复外设定位…"
+                appendLog("refresh_guide_location_reopened")
+                scheduleGuidePostRefreshRecoveryWatchdog()
+            }
+            return
+        }
+
         if status == .denied || status == .restricted {
             statusText = "定位权限被拒绝：请到 设置 → 隐私与安全性 → 定位服务 允许本应用"
             needsLocationServiceRefresh = false
@@ -340,7 +431,15 @@ final class RelocGPSEngine: ObservableObject {
     }
 
     private func handleWillEnterForeground() {
-        guard isRunning, !isConfirmed else { return }
+        guard isRunning else { return }
+        if isLocationRefreshGuideActive {
+            session?.wakeForImmediateReconnect()
+            if !LocationRefreshPresenter.shared.isActive {
+                handleRefreshGuideClosed()
+            }
+            return
+        }
+        guard !isConfirmed else { return }
         appendLog("app_foreground_retry")
         keepAlive?.refreshAfterLocationToggle()
         session?.wakeForImmediateReconnect()
@@ -349,35 +448,200 @@ final class RelocGPSEngine: ObservableObject {
         schedulePostRefreshRecovery()
     }
 
-    /// 定位服务关闭再打开后，按原版 Reloc 的恢复节奏逐级重试：
+    private func launchLocationRefreshGuide() {
+        guard isRunning, !isConfirmed, !isLocationRefreshGuideActive else { return }
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        postRefreshRecoveryTask?.cancel()
+        postRefreshRecoveryTask = nil
+        locationStopDebounceTask?.cancel()
+        locationStopDebounceTask = nil
+        keepAlive?.beginTransientBackgroundBridge(reason: "Songguo.LocationRefresh")
+        isLocationRefreshGuideActive = true
+        locationRefreshSawDisabled = false
+        locationRefreshRetryCount = 0
+        lastAuthStatus = keepAlive?.authorizationStatus
+        needsLocationServiceRefresh = true
+        LocationRefreshPresenter.shared.startLocationRefreshGuide(
+            countdownSeconds: Self.refreshCountdownSeconds,
+            isDistant: true
+        )
+        session?.triggerFastBurst(seconds: max(60.0, Double(Self.refreshCountdownSeconds) + 40.0))
+        statusText = "正在引导刷新定位服务：请按画中画倒计时操作"
+        appendLog("location_refresh_guide_started")
+        pendingSettingsJumpTask?.cancel()
+        pendingSettingsJumpTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, let self, self.isLocationRefreshGuideActive, self.isRunning else { return }
+            self.openLocationServicesSettings()
+        }
+    }
+
+    private func handleRefreshGuideClosed() {
+        let wasGuide = isLocationRefreshGuideActive
+        isLocationRefreshGuideActive = false
+        locationRefreshSawDisabled = false
+        refreshCountdownTask?.cancel()
+        refreshCountdownTask = nil
+        locationStopDebounceTask?.cancel()
+        locationStopDebounceTask = nil
+        pendingSettingsJumpTask?.cancel()
+        pendingSettingsJumpTask = nil
+        postRefreshRecoveryTask?.cancel()
+        postRefreshRecoveryTask = nil
+        guard wasGuide, isRunning else { return }
+        keepAlive?.endTransientBackgroundBridge()
+        if isConfirmed { return }
+        if snapshotActiveSentences.isEmpty {
+            keepAlive?.refreshAfterLocationToggle()
+            keepAlive?.nudgeLocationSubscription()
+            session?.wakeForImmediateReconnect()
+            session?.triggerFastBurst(seconds: 15.0)
+            statusText = "画中画已关闭，正在重新连接外设定位…"
+            appendLog("refresh_guide_closed_resubscribe")
+        } else {
+            keepAlive?.nudgeLocationSubscription()
+            statusText = "画中画已关闭，等待系统确认定位…"
+            appendLog("refresh_guide_closed_nudge")
+        }
+        scheduleWatchdog()
+    }
+
+    private func startLocationRefreshCountdown() {
+        refreshCountdownTask?.cancel()
+        postRefreshRecoveryTask?.cancel()
+        postRefreshRecoveryTask = nil
+        keepAlive?.beginTransientBackgroundBridge(reason: "Songguo.LocationRefreshCountdown")
+        let baseCountdown = Self.refreshCountdownSeconds
+        let rawCountdown = locationRefreshRetryCount > 0 ? max(baseCountdown, 25) : baseCountdown
+        let countdownTotal = max(5, min(30, rawCountdown))
+        statusText = "定位服务已关闭，请等待倒计时结束后重新打开"
+        appendLog("refresh_guide_countdown_started seconds=\(countdownTotal)")
+        refreshCountdownTask = Task { @MainActor [weak self] in
+            for remaining in stride(from: countdownTotal, through: 1, by: -1) {
+                guard !Task.isCancelled, let self, self.isLocationRefreshGuideActive else { return }
+                LocationRefreshPresenter.shared.updateLocationRefresh(
+                    step: 2,
+                    headline: L10n.tr("pip.step2.headline"),
+                    subtitle: L10n.tr("pip.step2.subtitle"),
+                    countdown: remaining
+                )
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard !Task.isCancelled, let self, self.isLocationRefreshGuideActive else { return }
+            LocationRefreshPresenter.shared.updateLocationRefresh(
+                step: 3,
+                headline: L10n.tr("pip.step3.enable.headline"),
+                subtitle: L10n.tr("pip.step3.enable.subtitle"),
+                countdown: 0
+            )
+            self.statusText = "倒计时结束，请重新打开定位服务"
+            self.appendLog("refresh_guide_countdown_finished")
+        }
+    }
+
+    private func openLocationServicesSettings() {
+        let candidates = [
+            "App-Prefs:root=Privacy&path=LOCATION",
+            "prefs:root=Privacy&path=LOCATION",
+            UIApplication.openSettingsURLString
+        ]
+        openFirstSupportedURL(candidates)
+    }
+
+    private func openFirstSupportedURL(_ strings: [String], index: Int = 0) {
+        guard index < strings.count, let url = URL(string: strings[index]) else { return }
+        UIApplication.shared.open(url, options: [:]) { [weak self] success in
+            if !success {
+                Task { @MainActor in
+                    self?.openFirstSupportedURL(strings, index: index + 1)
+                }
+            }
+        }
+    }
+
+    /// 定位服务关闭再打开后，按原版 Reloc 的恢复节奏逐级重试（非 PiP 引导路径）：
     /// 重新激活后台定位会话 → 加强 NMEA 注入 → 重建 iAP2 链路，仍不成功则重新显示刷新提示。
     private func schedulePostRefreshRecovery() {
         postRefreshRecoveryTask?.cancel()
         let id = sessionID
         postRefreshRecoveryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled, let self, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            guard !Task.isCancelled, let self, self.sessionID == id, self.isRunning, !self.isConfirmed,
+                  !self.isLocationRefreshGuideActive else { return }
             self.appendLog("post_refresh_nudge")
             self.keepAlive?.refreshAfterLocationToggle()
             self.keepAlive?.nudgeLocationSubscription()
 
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed,
+                  !self.isLocationRefreshGuideActive else { return }
             self.appendLog("post_refresh_burst")
             self.session?.triggerFastBurst(seconds: 20.0)
             self.keepAlive?.nudgeLocationSubscription()
 
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed,
+                  !self.isLocationRefreshGuideActive else { return }
             self.appendLog("post_refresh_reconnect")
             self.session?.requestLinkReconnect(reason: "post_refresh_retry")
             self.keepAlive?.nudgeLocationSubscription()
 
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed else { return }
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed,
+                  !self.isLocationRefreshGuideActive else { return }
             self.needsLocationServiceRefresh = true
             self.statusText = "需要刷新定位服务：设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开"
             self.appendLog("post_refresh_still_blocked")
+        }
+    }
+
+    /// PiP 引导期间，定位服务重新打开后的恢复看门狗（对齐原版 Reloc 2.5/4.5/7/12 秒节奏）。
+    private func scheduleGuidePostRefreshRecoveryWatchdog() {
+        postRefreshRecoveryTask?.cancel()
+        let id = sessionID
+        postRefreshRecoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self, self.sessionID == id, self.isRunning,
+                  self.isLocationRefreshGuideActive, !self.isConfirmed else { return }
+            if self.snapshotActiveSentences.isEmpty {
+                self.appendLog("post_refresh_wake_subscription")
+                self.keepAlive?.refreshAfterLocationToggle()
+                self.keepAlive?.nudgeLocationSubscription()
+            }
+
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning,
+                  self.isLocationRefreshGuideActive, !self.isConfirmed else { return }
+            self.session?.triggerFastBurst(seconds: 20.0)
+            self.keepAlive?.nudgeLocationSubscription()
+
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning,
+                  self.isLocationRefreshGuideActive, !self.isConfirmed else { return }
+            if self.snapshotActiveSentences.isEmpty {
+                self.appendLog("post_refresh_soft_reconnect")
+                self.session?.requestLinkReconnect(reason: "post_refresh_sub_timeout")
+                self.keepAlive?.nudgeLocationSubscription()
+            } else {
+                self.session?.triggerFastBurst(seconds: 15.0)
+                self.keepAlive?.nudgeLocationSubscription()
+            }
+
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning,
+                  self.isLocationRefreshGuideActive, !self.isConfirmed else { return }
+            self.locationRefreshRetryCount += 1
+            self.locationRefreshSawDisabled = false
+            self.needsLocationServiceRefresh = true
+            let nextSecs = min(30, max(Self.refreshCountdownSeconds, 25))
+            LocationRefreshPresenter.shared.updateLocationRefresh(
+                step: 1,
+                headline: L10n.tr("pip.step3.retry_longer.headline"),
+                subtitle: L10n.format("pip.step3.retry_longer.subtitle", nextSecs)
+            )
+            self.statusText = "还需要再刷新一次定位服务：请按画中画提示再关闭 \(nextSecs) 秒后打开"
+            self.appendLog("post_refresh_retry_longer next=\(nextSecs)")
         }
     }
 
@@ -426,6 +690,16 @@ final class RelocGPSEngine: ObservableObject {
             watchdogTask = nil
             postRefreshRecoveryTask?.cancel()
             postRefreshRecoveryTask = nil
+            cancelRefreshGuideTasks()
+            if isLocationRefreshGuideActive {
+                isLocationRefreshGuideActive = false
+                locationRefreshSawDisabled = false
+                locationRefreshRetryCount = 0
+                LocationRefreshPresenter.shared.finishLocationRefresh(
+                    succeeded: true,
+                    message: L10n.tr("pip.finish.succeeded.message")
+                )
+            }
             session?.markCoreLocationConfirmed(true)
             keepAlive?.endTransientBackgroundBridge()
             statusText = "外设定位已生效 ✓"
@@ -464,9 +738,9 @@ final class RelocGPSEngine: ObservableObject {
             guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
                 self.needsLocationServiceRefresh = true
-                self.keepAlive?.beginTransientBackgroundBridge(reason: "Songguo.LocationRefresh")
-                self.statusText = "需要刷新定位服务：设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开"
+                self.statusText = "需要刷新定位服务：正在打开系统设置并显示倒计时引导…"
                 self.appendLog("needs_location_service_refresh")
+                self.launchLocationRefreshGuide()
             }
         }
     }
