@@ -222,7 +222,7 @@ final class AppModel: ObservableObject {
     var statusMessage: String {
         if !errorMessage.isEmpty { return errorMessage }
         if localMode && relocNeedsRefresh {
-            return "外设定位等待系统刷新：请到 设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开，回来自动生效"
+            return "外设定位等待系统刷新：若在设置 App 列表，点左上角返回设置首页，再到 隐私与安全性 → 定位服务 关闭约 18 秒后再打开，回来自动生效"
         }
         if !noticeMessage.isEmpty { return noticeMessage }
         if let d = selectedDevice, !d.lastError.isEmpty { return d.lastError }

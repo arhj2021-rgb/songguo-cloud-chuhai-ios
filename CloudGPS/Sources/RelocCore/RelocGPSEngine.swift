@@ -549,8 +549,8 @@ final class RelocGPSEngine: ObservableObject {
     }
 
     private func openLocationServicesSettings() {
-        // iOS 26/27: `App-Prefs:root=...` 只会回到设置上次停留页，必须优先用 `prefs:root=...`
-        // 才能真正跳到「隐私与安全性 → 定位服务」。
+        // 实测 iOS 27.3：`prefs:root` 与 `App-Prefs:root` 都会回到设置上次停留的 App 列表页，
+        // 无法直达定位服务；系统限制无法绕过，保留 prefs 优先并在 PiP 文案中提示点左上角返回设置首页。
         let candidates = [
             "prefs:root=Privacy&path=LOCATION",
             "App-Prefs:root=Privacy&path=LOCATION",
