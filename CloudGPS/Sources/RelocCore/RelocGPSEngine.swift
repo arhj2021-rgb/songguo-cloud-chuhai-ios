@@ -48,7 +48,13 @@ final class RelocGPSEngine: ObservableObject {
     private var isLocationRefreshGuideActive = false
     private var locationRefreshSawDisabled = false
     private var locationRefreshRetryCount = 0
+    private var lastTelemetryLogAt: TimeInterval = 0
     private static let refreshCountdownSeconds = 18
+    private static let logTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     private var snapshotLinkReady = false
     private var snapshotIdentified = false
@@ -106,7 +112,8 @@ final class RelocGPSEngine: ObservableObject {
             statusText = "目标已更新，正在注入定位…"
             keepAlive?.nudgeLocationSubscription()
             scheduleWatchdog()
-            appendLog("target_update \(String(format: "%.5f,%.5f", latitude, longitude))")
+            appendLog("target_update \(String(format: "%.5f,%.5f", latitude, longitude)) wasConfirmed=\(wasConfirmed ? 1 : 0)")
+            lastTelemetryLogAt = 0
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             return
         }
@@ -195,6 +202,7 @@ final class RelocGPSEngine: ObservableObject {
         snapshotAuthenticated = false
         snapshotActiveSentences = []
         snapshotPacketsAcknowledged = 0
+        lastTelemetryLogAt = 0
         logLines.removeAll()
         statusText = "正在启动本机虚拟外设…"
 
@@ -541,9 +549,12 @@ final class RelocGPSEngine: ObservableObject {
     }
 
     private func openLocationServicesSettings() {
+        // iOS 26/27: `App-Prefs:root=...` 只会回到设置上次停留页，必须优先用 `prefs:root=...`
+        // 才能真正跳到「隐私与安全性 → 定位服务」。
         let candidates = [
-            "App-Prefs:root=Privacy&path=LOCATION",
             "prefs:root=Privacy&path=LOCATION",
+            "App-Prefs:root=Privacy&path=LOCATION",
+            "App-Prefs:Privacy&path=LOCATION",
             UIApplication.openSettingsURLString
         ]
         openFirstSupportedURL(candidates)
@@ -662,6 +673,16 @@ final class RelocGPSEngine: ObservableObject {
             )
             if !isConfirmed {
                 statusText = "等待外设定位生效（当前仍是系统真实定位）…"
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastTelemetryLogAt >= 2.0 {
+                    lastTelemetryLogAt = now
+                    appendLog(String(
+                        format: "telemetry_internal %.5f,%.5f sim=%d acc=%.0fm active=%d pkts=%d",
+                        telemetry.latitude, telemetry.longitude,
+                        telemetry.isSimulatedBySoftware == true ? 1 : 0,
+                        telemetry.horizontalAccuracy, snapshotActiveSentences.count, snapshotPacketsAcknowledged
+                    ))
+                }
             }
             return
         }
@@ -713,6 +734,17 @@ final class RelocGPSEngine: ObservableObject {
             scheduleWatchdog()
         } else if isConfirmed {
             lastFixSummary = fixText
+        } else if !confirmed {
+            lastFixSummary = fixText
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastTelemetryLogAt >= 2.0 {
+                lastTelemetryLogAt = now
+                appendLog(String(
+                    format: "telemetry_external_unconfirmed %.5f,%.5f acc=%.0fm dist=%.0fm fresh=%d active=%d pkts=%d",
+                    telemetry.latitude, telemetry.longitude, telemetry.horizontalAccuracy,
+                    distance, isFreshFix ? 1 : 0, snapshotActiveSentences.count, snapshotPacketsAcknowledged
+                ))
+            }
         }
     }
 
@@ -720,6 +752,7 @@ final class RelocGPSEngine: ObservableObject {
         watchdogTask?.cancel()
         let id = sessionID
         watchdogTask = Task { @MainActor [weak self] in
+            // 阶段 1（2s）：轻推订阅并加强 NMEA 注入，给系统一次无感接管机会。
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled, let self, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
@@ -727,18 +760,28 @@ final class RelocGPSEngine: ObservableObject {
                 self.keepAlive?.nudgeLocationSubscription()
                 self.appendLog("lock_watchdog_nudge_1")
             }
+            // 阶段 2（5s）：再给一次更强的无感注入窗口，避免近距离换点被误判为需要刷新。
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
-                self.session?.triggerFastBurst(seconds: 10.0)
+                self.session?.triggerFastBurst(seconds: 12.0)
                 self.keepAlive?.nudgeLocationSubscription()
                 self.appendLog("lock_watchdog_nudge_2")
             }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // 阶段 3（9s）：继续等待系统确认，不打断已有订阅。
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
+            if !self.isConfirmed {
+                self.session?.triggerFastBurst(seconds: 15.0)
+                self.keepAlive?.nudgeLocationSubscription()
+                self.appendLog("lock_watchdog_nudge_3")
+            }
+            // 阶段 4（14s）：仍未被系统采纳，才拉起画中画引导并用 prefs:root 直达定位服务页。
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
                 self.needsLocationServiceRefresh = true
-                self.statusText = "需要刷新定位服务：正在打开系统设置并显示倒计时引导…"
+                self.statusText = "需要刷新定位服务：正在打开定位服务设置并显示倒计时引导…"
                 self.appendLog("needs_location_service_refresh")
                 self.launchLocationRefreshGuide()
             }
@@ -768,18 +811,20 @@ final class RelocGPSEngine: ObservableObject {
         } else {
             lines.append("ℹ️ 外设定位未启动，点「改到此处」自动启动")
             if let lastError { lines.append("上次错误：\(lastError)") }
+            if !lastFixSummary.isEmpty { lines.append("上次定位：\(lastFixSummary)") }
         }
         if !logLines.isEmpty {
-            lines.append("最近事件：\n" + logLines.suffix(8).joined(separator: "\n"))
+            lines.append("最近事件：\n" + logLines.suffix(30).joined(separator: "\n"))
         }
         lines.append("ℹ️ 不依赖 Shadowrocket / 配对文件，纯 5G、关闭 Wi‑Fi 可用")
         return lines.joined(separator: "\n")
     }
 
     private func appendLog(_ line: String) {
-        logLines.append(line)
-        if logLines.count > 160 {
-            logLines.removeFirst(logLines.count - 160)
+        let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
+        logLines.append(stamped)
+        if logLines.count > 200 {
+            logLines.removeFirst(logLines.count - 200)
         }
     }
 
