@@ -839,9 +839,6 @@ struct DeviceRowCard: View {
 struct AccountSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var showRenewalGuide = false
-    @State private var renewalNotice = ""
-    @State private var showRenewalNotice = false
     @StateObject private var installer = RenewalInstaller.shared
 
     private static let expirationFormatter: DateFormatter = {
@@ -880,49 +877,12 @@ struct AccountSheet: View {
             return "当前安装没有签名配置文件（未签名包无法直接安装运行）。"
         }
         if info.isExpired {
-            return "免费 Apple ID 签名已过期，请用 SideStore 或电脑重新签名安装。"
+            return "免费 Apple ID 签名已过期，请点下方按钮重新下载安装。"
         }
         if days <= 2 {
-            return "免费 Apple ID 签名快到期了，请尽快手动续签或运行自动续签快捷指令。"
+            return "免费 Apple ID 签名快到期了，请马上点下方按钮续签。"
         }
-        return "免费 Apple ID 签名每 7 天需续签一次；可手动续签，也可按下方步骤配置自动续签。"
-    }
-
-    private func openSideStore() {
-        guard let url = URL(string: "sidestore://"),
-              UIApplication.shared.canOpenURL(url) else {
-            renewalNotice = "手机还没安装 SideStore。请先按下方步骤用电脑 iloader 安装，然后用 SideStore 重装本 App。"
-            showRenewalNotice = true
-            return
-        }
-        UIApplication.shared.open(url)
-    }
-
-    private func openShortcuts() {
-        guard let url = URL(string: "shortcuts://") else { return }
-        UIApplication.shared.open(url)
-    }
-
-    private func copyRenewalGuide() {
-        UIPasteboard.general.string = SigningInfo.renewalGuideText
-        renewalNotice = "自动续签步骤已复制到剪贴板。"
-        showRenewalNotice = true
-    }
-
-    private func openWebInstall() {
-        guard let url = SigningInfo.webInstallURL else {
-            renewalNotice = "网页直装链接无效。"
-            showRenewalNotice = true
-            return
-        }
-        UIApplication.shared.open(url, options: [:]) { ok in
-            if !ok {
-                DispatchQueue.main.async {
-                    renewalNotice = "系统没有接管 itms-services 链接，请确认已连接网络后重试。"
-                    showRenewalNotice = true
-                }
-            }
-        }
+        return "免费 Apple ID 签名每 7 天需续签一次；到期前点下方按钮即可在本 App 内完成续签。"
     }
 
     private var selfSyncText: String {
@@ -1045,7 +1005,7 @@ struct AccountSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("新版 App 内置本机安装器：从云端下载已重签的安装包（约 2～3MB），再由云端描述文件引导系统从本机安装，不需要 SideStore、回环 VPN 或电脑。")
+                    Text("续签全程在本 App 内完成：从云端下载已重签的安装包，再由系统确认安装；不需要 SideStore、快捷指令、回环 VPN 或电脑。")
                         .font(.system(size: 12))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1068,57 +1028,6 @@ struct AccountSheet: View {
                             .font(.system(size: 12))
                             .foregroundColor(installerIsFailed ? .sgErr : .sgMuted)
                             .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Button {
-                        openWebInstall()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down.app")
-                            Text("网页直装（备用）")
-                        }
-                    }
-                    .buttonStyle(SGSecondaryButtonStyle())
-                    HStack(spacing: 8) {
-                        Button {
-                            openSideStore()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                Text("打开 SideStore")
-                            }
-                        }
-                        .buttonStyle(SGSecondaryButtonStyle())
-                        Button {
-                            openShortcuts()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "clock.arrow.2.circlepath")
-                                Text("打开快捷指令")
-                            }
-                        }
-                        .buttonStyle(SGSecondaryButtonStyle())
-                    }
-                    Button {
-                        copyRenewalGuide()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.on.doc")
-                            Text("复制自动续签步骤")
-                        }
-                    }
-                    .buttonStyle(SGSecondaryButtonStyle())
-                    DisclosureGroup(isExpanded: $showRenewalGuide) {
-                        Text(SigningInfo.renewalGuide)
-                            .font(.system(size: 12))
-                            .foregroundColor(.sgInk)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                            .padding(.top, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } label: {
-                        Text("查看自动续签完整步骤")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.sgTeal)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1188,11 +1097,6 @@ struct AccountSheet: View {
         }
         .background(Color.sgPaper.ignoresSafeArea())
         .foregroundColor(.sgInk)
-        .alert("续签", isPresented: $showRenewalNotice) {
-            Button("好", role: .cancel) { }
-        } message: {
-            Text(renewalNotice)
-        }
     }
 }
 
