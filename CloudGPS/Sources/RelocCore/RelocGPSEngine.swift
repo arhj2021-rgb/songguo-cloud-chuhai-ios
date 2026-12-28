@@ -40,7 +40,7 @@ final class RelocGPSEngine: ObservableObject {
     private var currentTarget: TargetLocation?
     /// 最近一次系统真实定位与目标点的距离，用于识别远距离改点并切换飞行模式引导。
     private var targetDistanceFromReal: Double?
-    private var isDistantJump: Bool { (targetDistanceFromReal ?? 0) > 15_000 }
+    private var isDistantJump: Bool { (targetDistanceFromReal ?? 0) > 7_000 }
     private var watchdogTask: Task<Void, Never>?
     private var postRefreshRecoveryTask: Task<Void, Never>?
     private var refreshCountdownTask: Task<Void, Never>?
