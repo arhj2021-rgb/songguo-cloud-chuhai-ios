@@ -1,546 +1,201 @@
 import Combine
-import Darwin
 import Foundation
-import Network
-import Security
 import UIKit
 
-/// 本机 OTA 安装服务：App 自己下载云端已重签的 IPA 到沙盒，再通过本机 Wi-Fi 地址
-/// 提供给系统 itunesstored 安装。描述文件必须由外部 HTTPS 主机下发（iOS 拒绝本机地址的
-/// manifest URL），清单里的 IPA 地址可以指回本机。
-final class LocalIPAServer {
-    static let shared = LocalIPAServer()
-
-    private let queue = DispatchQueue(label: "com.songguo.cloudgps.localipa")
-    private var listener: NWListener?
-    private(set) var port: UInt16 = 18080
-    private(set) var localIPAddress: String = ""
-    private(set) var token: String = ""
-    private var ipaURL: URL?
-    private var ready = false
-    private(set) var lastRequest: String = ""
-
-    private init() {}
-
-    func start(ipaURL: URL, preferredPort: UInt16 = 18080) throws -> UInt16 {
-        self.ipaURL = ipaURL
-        if let ip = Self.currentPrivateIPv4() {
-            localIPAddress = ip
-        }
-        if token.isEmpty {
-            token = Self.randomToken()
-        }
-        if ready { return port }
-        if listener != nil {
-            // 已经在启动或运行中，沿用当前端口
-            return port
-        }
-        var lastError: Error?
-        for candidate in UInt16(preferredPort)...UInt16(preferredPort &+ 8) {
-            guard let nwPort = NWEndpoint.Port(rawValue: candidate) else { continue }
-            do {
-                let l = try NWListener(using: .tcp, on: nwPort)
-                l.newConnectionHandler = { [weak self] connection in
-                    self?.handle(connection)
-                }
-                l.stateUpdateHandler = { [weak self] state in
-                    guard let self else { return }
-                    switch state {
-                    case .ready:
-                        self.port = candidate
-                        self.ready = true
-                    case .failed(let error):
-                        self.lastRequest = "listener failed: \(error.localizedDescription)"
-                        self.ready = false
-                        self.listener = nil
-                    default:
-                        break
-                    }
-                }
-                l.start(queue: queue)
-                listener = l
-                port = candidate
-                return candidate
-            } catch {
-                lastError = error
-            }
-        }
-        throw lastError ?? NSError(domain: "LocalIPAServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法启动本机安装服务"])
-    }
-
-    func stop() {
-        listener?.cancel()
-        listener = nil
-        ready = false
-        ipaURL = nil
-    }
-
-    var ipaURLString: String? {
-        guard !localIPAddress.isEmpty, !token.isEmpty else { return nil }
-        return "http://\(localIPAddress):\(port)/\(token)/app.ipa"
-    }
-
-    private func handle(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, _, error in
-            guard let self else { connection.cancel(); return }
-            if error != nil {
-                connection.cancel()
-                return
-            }
-            guard let data, let request = String(data: data, encoding: .utf8) else {
-                connection.cancel()
-                return
-            }
-            let lines = request.components(separatedBy: "\r\n")
-            let firstLine = lines.first ?? ""
-            let parts = firstLine.split(separator: " ")
-            let method = parts.count >= 1 ? String(parts[0]) : "GET"
-            let path = parts.count >= 2 ? String(parts[1]).components(separatedBy: "?")[0] : "/"
-            let rangeHeader = lines.first(where: { $0.lowercased().hasPrefix("range:") })
-                .map { $0.components(separatedBy: ":").dropFirst().joined(separator: ":").trimmingCharacters(in: .whitespaces) }
-            self.lastRequest = "\(Date()) \(method) \(path)"
-            self.respond(method: method, path: path, rangeHeader: rangeHeader, connection: connection)
-        }
-    }
-
-    private func respond(method: String, path: String, rangeHeader: String?, connection: NWConnection) {
-        if !token.isEmpty, path == "/\(token)/app.ipa" {
-            guard let ipaURL, let data = try? Data(contentsOf: ipaURL), !data.isEmpty else {
-                send(status: "404 Not Found", type: "text/plain", body: Data("ipa missing".utf8), method: method, connection: connection)
-                return
-            }
-            if let rangeHeader, rangeHeader.lowercased().hasPrefix("bytes=") {
-                let spec = String(rangeHeader.dropFirst("bytes=".count)).components(separatedBy: ",").first ?? ""
-                let bounds = spec.components(separatedBy: "-")
-                if bounds.count == 2, let start = Int(bounds[0].trimmingCharacters(in: .whitespaces)) {
-                    let end = bounds[1].isEmpty ? data.count - 1 : min(data.count - 1, Int(bounds[1]) ?? data.count - 1)
-                    if start >= 0, start <= end, start < data.count {
-                        let slice = data.subdata(in: start..<(end + 1))
-                        let headers = "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Length: \(slice.count)\r\nContent-Range: bytes \(start)-\(end)/\(data.count)\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-                        sendRaw(headers: headers, body: method == "HEAD" ? Data() : slice, connection: connection)
-                        return
-                    }
-                }
-            }
-            let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(data.count)\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-            sendRaw(headers: headers, body: method == "HEAD" ? Data() : data, connection: connection)
-            return
-        }
-
-        send(status: "404 Not Found", type: "text/plain", body: Data("not found".utf8), method: method, connection: connection)
-    }
-
-    private static func randomToken() -> String {
-        var bytes = [UInt8](repeating: 0, count: 16)
-        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
-            for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255) }
-        }
-        return bytes.map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// 当前可用的私有 IPv4 地址：优先 Wi‑Fi (en0)，其次热点桥接/蜂窝。
-    private static func currentPrivateIPv4() -> String? {
-        var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0, let first = list else { return nil }
-        defer { freeifaddrs(list) }
-        var candidates: [(name: String, ip: String)] = []
-        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
-            let entry = pointer.pointee
-            guard let addr = entry.ifa_addr else { continue }
-            guard Int32(addr.pointee.sa_family) == AF_INET else { continue }
-            let flags = Int32(entry.ifa_flags)
-            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            let result = getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
-            guard result == 0 else { continue }
-            let ip = String(cString: host)
-            guard isPrivateIPv4(ip) else { continue }
-            candidates.append((String(cString: entry.ifa_name), ip))
-        }
-        func rank(_ name: String) -> Int {
-            if name == "en0" { return 0 }
-            if name.hasPrefix("bridge") || name.hasPrefix("en") { return 1 }
-            return 2
-        }
-        return candidates.sorted { rank($0.name) < rank($1.name) }.first?.ip
-    }
-
-    private static func isPrivateIPv4(_ ip: String) -> Bool {
-        var addr = in_addr()
-        guard inet_pton(AF_INET, ip, &addr) == 1 else { return false }
-        let value = UInt32(bigEndian: addr.s_addr)
-        let first = (value >> 24) & 0xFF
-        let second = (value >> 16) & 0xFF
-        if first == 10 { return true }
-        if first == 192 && second == 168 { return true }
-        if first == 172 && (16...31).contains(second) { return true }
-        if first == 100 && (64...127).contains(second) { return true }
-        return false
-    }
-
-    private func send(status: String, type: String, body: Data, method: String, connection: NWConnection) {
-        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-        sendRaw(headers: header, body: method == "HEAD" ? Data() : body, connection: connection)
-    }
-
-    private func sendRaw(headers: String, body: Data, connection: NWConnection) {
-        var payload = Data(headers.utf8)
-        payload.append(body)
-        connection.send(content: payload, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
-    }
-}
-
-/// 下载云端已重签 IPA 并触发本机安装。
-/// 采用 256KB 分片并行 + 单分片自动重试，规避移动网络长连接被中途断开的问题。
+/// 手机 App 内一键续签：通过云端把请求发给 Windows 桌面桥；
+/// 桌面桥在本机自动重签并通过同一 Wi-Fi 直装 iPhone（不再走会被免费证书拒绝的系统 OTA）。
 final class RenewalInstaller: NSObject, ObservableObject {
     static let shared = RenewalInstaller()
 
     enum State: Equatable {
         case idle
-        case downloading
-        case installing
+        case requesting
+        case waitingPC
+        case success(String)
         case failed(String)
     }
 
     @Published private(set) var state: State = .idle
-    @Published private(set) var progress: Double = 0
     @Published private(set) var detail: String = ""
 
-    private struct Chunk {
-        let index: Int
-        let start: Int64
-        let end: Int64
-        var expectedLength: Int { Int(end - start + 1) }
+    private var task: Task<Void, Never>?
+
+    var isBusy: Bool {
+        state == .requesting || state == .waitingPC
     }
 
-    private enum DownloadError: LocalizedError {
-        case badResponse
-        case http(Int)
-        case missingSize
-        case unsupportedRange
-        case chunkFailed
-
-        var errorDescription: String? {
-            switch self {
-            case .badResponse: return "服务器返回异常。"
-            case .http(let code): return "云端返回 HTTP \(code)。"
-            case .missingSize: return "云端没有返回安装包大小。"
-            case .unsupportedRange: return "云端不支持分段下载。"
-            case .chunkFailed: return "多个分片重试后仍失败，请检查网络后重试。"
-            }
+    var buttonTitle: String {
+        switch state {
+        case .idle: return "一键续签并安装"
+        case .requesting: return "正在通知电脑端…"
+        case .waitingPC: return "电脑端正在重签并安装…"
+        case .success: return "已更新，重新打开 App"
+        case .failed: return "重试一键续签"
         }
     }
-
-    private let lock = NSLock()
-    private var generation = 0
-    private var running = false
-    private let chunkSize: Int64 = 256 * 1024
-    private let maxParallel = 1
-    private let maxAttempts = 3
-    private let chunkTimeout: TimeInterval = 15
 
     private override init() {
         super.init()
     }
 
-    /// 主线路走 songguo.qd.je（Netlify 代理），失败时自动切 VPS 直连备用线路。
-    static var downloadURLs: [URL] {
-        var list: [URL] = []
-        if let primary = URL(string: "https://songguo.qd.je/cloud-gps/ota/SongguoCloudGPS-latest-signed.ipa") {
-            list.append(primary)
-        }
-        if let backup = URL(string: "http://107.149.103.58/cloud-gps/ota/SongguoCloudGPS-latest-signed.ipa") {
-            list.append(backup)
-        }
-        return list
-    }
-
-    static var downloadURL: URL? {
-        downloadURLs.first
-    }
-
-    private var cachedIPAURL: URL? {
-        guard let dir = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else {
-            return nil
-        }
-        let folder = dir.appendingPathComponent("Renewal", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("renewal.ipa")
-    }
-
     func install() {
-        DispatchQueue.main.async {
-            if self.state == .installing {
-                self.openSystemInstall()
-                return
-            }
-            self.state = .installing
-            self.progress = 1
-            self.detail = "正在唤起系统安装确认：请点「安装」，App 会自动退到后台完成替换。"
-            UIApplication.shared.isIdleTimerDisabled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                self?.openSystemInstall()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
-                UIApplication.shared.isIdleTimerDisabled = false
-            }
+        DispatchQueue.main.async { [weak self] in
+            self?.begin()
         }
     }
 
-    // MARK: - 下载（保留旧分段下载实现，当前安装链路直接由系统下载公网 HTTPS 安装包）
+    private func begin() {
+        task?.cancel()
+        UIApplication.shared.isIdleTimerDisabled = true
+        state = .requesting
+        detail = "正在通知电脑端的松果软件…"
+        task = Task { [weak self] in
+            await self?.run()
+        }
+    }
 
-    private func runDownload(urls: [URL], gen: Int) async {
-        var lastError: Error = DownloadError.chunkFailed
-        for (index, url) in urls.enumerated() {
+    private func setState(_ newState: State, detail text: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             if Task.isCancelled { return }
-            let isBackup = index > 0
-            if isBackup {
-                update(gen: gen, progress: 0, detail: "主线路不稳定，正在切换备用直连线路下载…")
-            }
-            do {
-                try await download(from: url, gen: gen)
-                return
-            } catch {
-                lastError = error
-            }
-        }
-        finishFailure("下载失败：\(downloadErrorText(lastError))", gen: gen)
-    }
-
-    private func download(from url: URL, gen: Int) async throws {
-            let probe = try await probe(url: url)
-            if let whole = probe.wholeFile {
-                try await finish(ipaData: whole, gen: gen)
-                return
-            }
-            let total = probe.totalBytes
-            guard total > 500_000 else {
-                finishFailure("安装包异常（\(total) 字节），请检查云端文件。", gen: gen)
-                return
-            }
-            update(gen: gen, progress: 0, detail: "正在分段下载已重签安装包 0%（0.0/\(megabytes(total)) MB）")
-
-            var chunks: [Chunk] = []
-            var offset: Int64 = 0
-            var index = 0
-            while offset < total {
-                let end = min(total - 1, offset + chunkSize - 1)
-                chunks.append(Chunk(index: index, start: offset, end: end))
-                offset = end + 1
-                index += 1
-            }
-
-            var buffer = Data(count: Int(total))
-            var completedBytes: Int64 = 0
-            var failed = false
-            var nextIndex = 0
-
-            try await withThrowingTaskGroup(of: (Chunk, Data?).self) { group in
-                for _ in 0..<min(maxParallel, chunks.count) {
-                    let chunk = chunks[nextIndex]
-                    nextIndex += 1
-                    group.addTask { [weak self] in
-                        guard let self else { return (chunk, nil) }
-                        let data = await self.fetchChunkWithRetry(url: url, chunk: chunk, gen: gen)
-                        return (chunk, data)
-                    }
-                }
-                while let (chunk, dataOpt) = try await group.next() {
-                    if let data = dataOpt, data.count == chunk.expectedLength {
-                        let start = Int(chunk.start)
-                        buffer.replaceSubrange(start..<(start + data.count), with: data)
-                        completedBytes += Int64(data.count)
-                        let p = Double(completedBytes) / Double(total)
-                        update(gen: gen, progress: p, detail: String(format: "正在分段下载已重签安装包 %.0f%%（%.1f/%@ MB）", p * 100, Double(completedBytes) / 1_048_576.0, megabytes(total)))
-                    } else {
-                        failed = true
-                        group.cancelAll()
-                    }
-                    if !failed, nextIndex < chunks.count {
-                        let nextChunk = chunks[nextIndex]
-                        nextIndex += 1
-                        group.addTask { [weak self] in
-                            guard let self else { return (nextChunk, nil) }
-                            let data = await self.fetchChunkWithRetry(url: url, chunk: nextChunk, gen: gen)
-                            return (nextChunk, data)
-                        }
-                    }
-                }
-            }
-            if failed { throw DownloadError.chunkFailed }
-            try await finish(ipaData: buffer, gen: gen)
-    }
-
-    private func probe(url: URL) async throws -> (totalBytes: Int64, wholeFile: Data?) {
-        var request = URLRequest(url: url)
-        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.timeoutInterval = chunkTimeout
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse }
-        if http.statusCode == 206 {
-            guard let range = http.value(forHTTPHeaderField: "Content-Range"),
-                  let totalPart = range.components(separatedBy: "/").last?.trimmingCharacters(in: .whitespaces),
-                  let total = Int64(totalPart) else {
-                throw DownloadError.missingSize
-            }
-            return (total, nil)
-        }
-        if http.statusCode == 200 {
-            // 服务端不支持 Range 时，首个请求就是完整安装包。
-            return (Int64(data.count), data)
-        }
-        throw DownloadError.http(http.statusCode)
-    }
-
-    private func fetchChunkWithRetry(url: URL, chunk: Chunk, gen: Int) async -> Data? {
-        for attempt in 1...maxAttempts {
-            if Task.isCancelled { return nil }
-            do {
-                let data = try await fetchChunk(url: url, start: chunk.start, end: chunk.end)
-                if data.count == chunk.expectedLength { return data }
-            } catch {
-                if Task.isCancelled { return nil }
-            }
-            if attempt < maxAttempts {
-                let delay = min(0.5 * Double(attempt), 3.0)
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            }
-        }
-        return nil
-    }
-
-    private func fetchChunk(url: URL, start: Int64, end: Int64) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.timeoutInterval = chunkTimeout
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse }
-        guard http.statusCode == 206 || http.statusCode == 200 else { throw DownloadError.http(http.statusCode) }
-        return data
-    }
-
-    // MARK: - 保存并唤起系统安装
-
-    private func finish(ipaData: Data, gen: Int) async throws {
-        guard ipaData.count > 500_000 else {
-            finishFailure("安装包异常（\(ipaData.count) 字节），请检查云端文件。", gen: gen)
-            return
-        }
-        guard let cached = cachedIPAURL else {
-            finishFailure("无法创建本机缓存目录。", gen: gen)
-            return
-        }
-        do {
-            try ipaData.write(to: cached, options: .atomic)
-        } catch {
-            finishFailure("保存安装包失败：\(error.localizedDescription)", gen: gen)
-            return
-        }
-        let size = Int64(ipaData.count)
-        DispatchQueue.main.async {
-            self.lock.lock()
-            let ok = self.generation == gen
-            if ok { self.running = false }
-            self.lock.unlock()
-            guard ok else { return }
-            self.state = .installing
-            self.progress = 1
-            self.detail = "已下载 \(String(format: "%.1f", Double(size) / 1_048_576.0)) MB，正在唤起系统安装确认…"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.openSystemInstall()
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 180) {
-                UIApplication.shared.isIdleTimerDisabled = false
-            }
+            self.state = newState
+            self.detail = text
         }
     }
 
-    private func openSystemInstall() {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.openSystemInstall() }
-            return
-        }
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.songguo.cloudgps"
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
-        let title = "松果网络 iOS 自签版"
-        // 系统安装包直接从公网 HTTPS 下载（manifest.php 通过上传时生成的 sidecar 读取新包 build）。
-        // 这样系统安装阶段不再依赖本机 HTTP 服务，App 可以退到后台让 installcoordinationd 正常终止并替换旧进程。
-        let ipaString = "https://songguo.qd.je/cloud-gps/ota/SongguoCloudGPS-latest-signed.ipa"
-        let manifest = "https://songguo.qd.je/cloud-gps/ota/manifest.php"
-            + "?bundle=\(urlEncode(bundleID))"
-            + "&version=\(urlEncode(version))"
-            + "&title=\(urlEncode(title))"
-            + "&url=\(urlEncode(ipaString))"
-        let link = "itms-services://?action=download-manifest&url=\(urlEncode(manifest))"
-        guard let url = URL(string: link) else {
-            detail = "无法生成本机安装链接。"
-            return
-        }
-        UIApplication.shared.open(url, options: [:]) { [weak self] ok in
-            DispatchQueue.main.async {
-                if ok {
-                    self?.detail = "已唤起系统安装确认：请点「安装」，App 会自动退到后台完成替换。"
-                    // 前台 App 的 terminationResistance 是 Interactive，系统安装请求只有 NonInteractive，无法杀掉前台 App。
-                    // 唤起系统确认后主动把自身切到后台，让系统能正常终止旧进程并完成安装。
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                        UIApplication.shared.perform(Selector(("suspend")))
-                    }
-                } else {
-                    self?.detail = "系统没有接管本机安装链接，请稍后重试。"
-                }
-            }
+    private func finishSuccess(_ message: String, build: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let text = message.isEmpty
+                ? (build.isEmpty ? "新签名已安装到本机，重新打开 App 即可生效。" : "新签名 build \(build) 已安装到本机，重新打开 App 即可生效。")
+                : message
+            self.state = .success(text)
+            self.detail = text
+            UIApplication.shared.isIdleTimerDisabled = false
         }
     }
 
-    private func urlEncode(_ value: String) -> String {
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-    }
-
-    // MARK: - 状态与文案
-
-    private func update(gen: Int, progress: Double? = nil, detail: String? = nil) {
-        DispatchQueue.main.async {
-            self.lock.lock()
-            let ok = self.generation == gen
-            self.lock.unlock()
-            guard ok else { return }
-            if let progress { self.progress = progress }
-            if let detail { self.detail = detail }
-        }
-    }
-
-    private func finishFailure(_ message: String, gen: Int) {
-        DispatchQueue.main.async {
-            self.lock.lock()
-            let ok = self.generation == gen
-            if ok { self.running = false }
-            self.lock.unlock()
-            guard ok else { return }
+    private func finishFailure(_ message: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             self.state = .failed(message)
             self.detail = message
             UIApplication.shared.isIdleTimerDisabled = false
         }
     }
 
-    private func megabytes(_ bytes: Int64) -> String {
-        String(format: "%.1f", Double(bytes) / 1_048_576.0)
+    private var baseURL: String {
+        let raw = APIClient.shared.cloudBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = raw.isEmpty ? APIClient.shared.defaultBase : raw
+        return base.hasSuffix("/") ? String(base.dropLast()) : base
     }
 
-    private func downloadErrorText(_ error: Error) -> String {
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .notConnectedToInternet: return "网络未连接。"
-            case .timedOut: return "请求超时。"
-            case .networkConnectionLost: return "网络连接已中断。"
-            default: return urlError.localizedDescription
+    private func run() async {
+        do {
+            let requestID = try await sendRenewRequest()
+            guard !Task.isCancelled else { return }
+            await waitForBridge(requestID: requestID)
+        } catch is CancellationError {
+            return
+        } catch {
+            UIApplication.shared.isIdleTimerDisabled = false
+            finishFailure("通知电脑端失败：\(error.localizedDescription)")
+        }
+    }
+
+    private struct CloudError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private func sendRenewRequest() async throws -> String {
+        guard let url = URL(string: baseURL + "/ota/renew-request") else {
+            throw CloudError(message: "云端地址无效")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let udid = (UIDevice.current.identifierForVendor?.uuidString ?? "")
+        let body: [String: Any] = ["source": "ios-app", "udid": udid]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw CloudError(message: "云端返回异常")
+        }
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rid = obj["request_id"] as? String, !rid.isEmpty else {
+            throw CloudError(message: "云端没有返回续签编号")
+        }
+        UIApplication.shared.isIdleTimerDisabled = true
+        setState(.waitingPC, detail: "已通知电脑端松果软件：正在同一 Wi-Fi 下重签并安装到本机…请保持本机与电脑连接同一个 Wi-Fi，期间 App 可能被系统自动替换，稍后重新打开即可。")
+        return rid
+    }
+
+    private func waitForBridge(requestID: String) async {
+        let started = Date()
+        var sawRunning = false
+        var lastMessage = ""
+
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if Task.isCancelled { return }
+            if Date().timeIntervalSince(started) > 160 {
+                UIApplication.shared.isIdleTimerDisabled = false
+                finishFailure("等待电脑端超时：请确认电脑端松果软件已打开，且手机与电脑在同一 Wi-Fi 后重试。")
+                return
+            }
+
+            guard let payload = await fetchStatus(requestID: requestID) else { continue }
+            let stateStr = (payload["state"] as? String) ?? ""
+            let message = (payload["message"] as? String) ?? ""
+            let build = (payload["build"] as? String) ?? ""
+
+            switch stateStr {
+            case "success":
+                finishSuccess(message, build: build)
+                return
+            case "error":
+                UIApplication.shared.isIdleTimerDisabled = false
+                finishFailure(message.isEmpty ? "电脑端续签失败，请查看电脑端松果软件日志。" : message)
+                return
+            case "running":
+                sawRunning = true
+                if !message.isEmpty, message != lastMessage {
+                    lastMessage = message
+                    setState(.waitingPC, detail: message + "\n请保持本机与电脑连接同一个 Wi-Fi，不要锁屏。")
+                }
+            case "queued":
+                if !sawRunning && Date().timeIntervalSince(started) > 14 {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    finishFailure("电脑端没有响应：请确认已打开 Windows 版「松果网络 iOS 自签版」软件，并让手机和电脑连接同一个 Wi-Fi。")
+                    return
+                }
+            default:
+                if !sawRunning && Date().timeIntervalSince(started) > 14 {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    finishFailure("电脑端没有响应：请确认已打开 Windows 版「松果网络 iOS 自签版」软件，并让手机和电脑连接同一个 Wi-Fi。")
+                    return
+                }
             }
         }
-        return error.localizedDescription
+    }
+
+    private func fetchStatus(requestID: String) async -> [String: Any]? {
+        guard var comps = URLComponents(string: baseURL + "/ota/renew-status") else { return nil }
+        comps.queryItems = [URLQueryItem(name: "request_id", value: requestID)]
+        guard let url = comps.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            if let matched = obj["matched"] as? Bool, !matched { return nil }
+            return obj["status"] as? [String: Any]
+        } catch {
+            return nil
+        }
     }
 }

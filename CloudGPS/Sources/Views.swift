@@ -877,12 +877,12 @@ struct AccountSheet: View {
             return "当前安装没有签名配置文件（未签名包无法直接安装运行）。"
         }
         if info.isExpired {
-            return "免费 Apple ID 签名已过期，请点下方按钮重新下载安装。"
+            return "免费 Apple ID 签名已过期，请点下方按钮，让电脑端松果软件重新签名并装回本机。"
         }
         if days <= 2 {
-            return "免费 Apple ID 签名快到期了，请马上点下方按钮续签。"
+            return "免费 Apple ID 签名快到期了，请马上点下方按钮让电脑端续签。"
         }
-        return "免费 Apple ID 签名每 7 天需续签一次；到期前点下方按钮即可在本 App 内完成续签。"
+        return "免费 Apple ID 签名每 7 天需续签一次；到期前点下方按钮，电脑端松果软件会在同一 Wi-Fi 下自动重签并装回本机。"
     }
 
     private var selfSyncText: String {
@@ -1005,7 +1005,7 @@ struct AccountSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("续签全程在本 App 内完成：从云端下载已重签的安装包，再由系统确认安装；不需要 SideStore、快捷指令、回环 VPN 或电脑。")
+                    Text("不用 SideStore、快捷指令、回环 VPN 或手工下载：点按钮通知电脑端松果软件，由它自动重签并在同一 Wi-Fi 下直装本机。安装时 App 会被系统替换，重新打开即可看到新有效期。")
                         .font(.system(size: 12))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1013,16 +1013,16 @@ struct AccountSheet: View {
                         installer.install()
                     } label: {
                         HStack(spacing: 5) {
-                            if installer.state == .downloading {
+                            if installer.isBusy {
                                 ProgressView().scaleEffect(0.7)
                             } else {
-                                Image(systemName: "arrow.down.circle.fill")
+                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                             }
-                            Text(installer.state == .downloading ? "正在下载安装包…" : (installer.state == .installing ? "再次唤起本机安装" : "一键下载并本机安装"))
+                            Text(installer.buttonTitle)
                         }
                     }
                     .buttonStyle(SGPrimaryButtonStyle())
-                    .disabled(installer.state == .downloading)
+                    .disabled(installer.isBusy)
                     if !installer.detail.isEmpty {
                         Text(installer.detail)
                             .font(.system(size: 12))
