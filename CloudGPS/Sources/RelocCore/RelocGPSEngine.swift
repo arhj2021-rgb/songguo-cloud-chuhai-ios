@@ -455,6 +455,11 @@ final class RelocGPSEngine: ObservableObject {
             return
         }
         guard !isConfirmed else { return }
+        if needsLocationServiceRefresh {
+            appendLog("app_foreground_launch_refresh_guide")
+            launchLocationRefreshGuide()
+            return
+        }
         appendLog("app_foreground_retry")
         keepAlive?.refreshAfterLocationToggle()
         session?.wakeForImmediateReconnect()
@@ -615,6 +620,10 @@ final class RelocGPSEngine: ObservableObject {
             self.needsLocationServiceRefresh = true
             self.statusText = "需要刷新定位服务：先开飞行模式并彻底关闭 Wi‑Fi，再到 设置 → 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开"
             self.appendLog("post_refresh_still_blocked")
+            if UIApplication.shared.applicationState == .active {
+                self.appendLog("post_refresh_relaunch_guide")
+                self.launchLocationRefreshGuide()
+            }
         }
     }
 
@@ -677,7 +686,22 @@ final class RelocGPSEngine: ObservableObject {
         guard isRunning, let target = currentTarget else {
             return
         }
-        if telemetry.isProducedByAccessory == false {
+        if telemetry.isProducedByAccessory != true {
+            let lostConfirmed = isConfirmed
+            if lostConfirmed {
+                // 系统真实定位重新压过外设（常见于亮屏/恢复网络后的重校验）：必须立即撤销“已生效”，
+                // 否则界面一直显示生效、实际系统已回弹。远距离改点需要重新按飞行模式流程刷新定位服务。
+                isConfirmed = false
+                needsLocationServiceRefresh = true
+                watchdogTask?.cancel()
+                watchdogTask = nil
+                postRefreshRecoveryTask?.cancel()
+                postRefreshRecoveryTask = nil
+                session?.markCoreLocationConfirmed(false)
+                statusText = "外设定位被系统真实定位拉回：请保持飞行模式并彻底关闭 Wi‑Fi，按提示刷新定位服务"
+                appendLog("accessory_taken_over_by_internal_location")
+                session?.triggerFastBurst(seconds: 15.0)
+            }
             if let target = currentTarget {
                 targetDistanceFromReal = Self.distanceMeters(
                     lat1: telemetry.latitude, lon1: telemetry.longitude,
@@ -688,6 +712,12 @@ final class RelocGPSEngine: ObservableObject {
             session?.setFallbackRealLocation(
                 TargetLocation(latitude: telemetry.latitude, longitude: telemetry.longitude, altitude: telemetry.altitude)
             )
+            if lostConfirmed {
+                if UIApplication.shared.applicationState == .active {
+                    launchLocationRefreshGuide()
+                }
+                return
+            }
             if !isConfirmed {
                 statusText = "等待外设定位生效（当前仍是系统真实定位）…"
                 let now = ProcessInfo.processInfo.systemUptime
@@ -703,7 +733,6 @@ final class RelocGPSEngine: ObservableObject {
             }
             return
         }
-        guard telemetry.isProducedByAccessory == true else { return }
 
         let distance = Self.distanceMeters(
             lat1: telemetry.latitude, lon1: telemetry.longitude,
@@ -735,7 +764,9 @@ final class RelocGPSEngine: ObservableObject {
                 locationRefreshRetryCount = 0
                 LocationRefreshPresenter.shared.finishLocationRefresh(
                     succeeded: true,
-                    message: L10n.tr("pip.finish.succeeded.message")
+                    message: isDistantJump
+                        ? L10n.tr("pip.finish.succeeded.far.message")
+                        : L10n.tr("pip.finish.succeeded.message")
                 )
             }
             session?.markCoreLocationConfirmed(true)
@@ -743,12 +774,6 @@ final class RelocGPSEngine: ObservableObject {
             statusText = "外设定位已生效 ✓"
             lastFixSummary = fixText
             appendLog("accessory_location_confirmed \(fixText)")
-        } else if !confirmed && isConfirmed && telemetry.isProducedByAccessory != true {
-            isConfirmed = false
-            session?.markCoreLocationConfirmed(false)
-            statusText = "外设定位信号被系统接管，正在重新注入…"
-            session?.triggerFastBurst(seconds: 15.0)
-            scheduleWatchdog()
         } else if isConfirmed {
             lastFixSummary = fixText
         } else if !confirmed {
@@ -798,9 +823,14 @@ final class RelocGPSEngine: ObservableObject {
             guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
                 self.needsLocationServiceRefresh = true
-                self.statusText = "需要刷新定位服务：正在打开定位服务设置；远距离改点请先开飞行模式并彻底关闭 Wi‑Fi"
-                self.appendLog("needs_location_service_refresh")
-                self.launchLocationRefreshGuide()
+                if UIApplication.shared.applicationState == .active {
+                    self.statusText = "需要刷新定位服务：正在打开定位服务设置；远距离改点请先开飞行模式并彻底关闭 Wi‑Fi"
+                    self.appendLog("needs_location_service_refresh")
+                    self.launchLocationRefreshGuide()
+                } else {
+                    self.statusText = "需要刷新定位服务：回到 App 后自动打开定位服务引导（远距离改点先开飞行模式并彻底关闭 Wi‑Fi）"
+                    self.appendLog("needs_location_service_refresh_deferred")
+                }
             }
         }
     }

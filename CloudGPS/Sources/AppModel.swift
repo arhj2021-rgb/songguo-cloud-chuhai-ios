@@ -245,6 +245,9 @@ final class AppModel: ObservableObject {
         if engine.isConfirmed && !wasConfirmed {
             noticeMessage = "外设定位已生效 ✓ 已改到「\(targetTitle)」"
         }
+        if !engine.isConfirmed && wasConfirmed {
+            noticeMessage = "系统真实定位重新接管，正在自动重试；若弹出飞行模式刷新引导请按提示操作"
+        }
         if engine.needsLocationServiceRefresh && !wasNeedsRefresh {
             noticeMessage = ""
         }

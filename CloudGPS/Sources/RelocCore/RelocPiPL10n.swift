@@ -31,7 +31,8 @@ enum L10n {
         "pip.step3.retry_longer.headline": "请再刷新一次定位服务",
         "pip.step3.retry_longer.subtitle": "先开飞行模式并彻底关闭Wi‑Fi→定位服务：再关闭等%d秒再开",
         "pip.finish.succeeded.headline": "外设定位已生效",
-        "pip.finish.succeeded.message": "外设定位已生效 ✓ 可关闭飞行模式恢复网络",
+        "pip.finish.succeeded.message": "外设定位已生效 ✓",
+        "pip.finish.succeeded.far.message": "外设定位已生效 ✓ 请保持飞行模式并关闭 Wi‑Fi，恢复网络会被系统拉回真实位置",
         "pip.finish.cancelled.headline": "已取消定位刷新"
     ]
 
