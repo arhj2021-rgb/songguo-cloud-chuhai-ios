@@ -38,6 +38,9 @@ final class RelocGPSEngine: ObservableObject {
     private var coreLocation: LiveCoreLocationMonitor?
     private var signer: RLMFiSigner?
     private var currentTarget: TargetLocation?
+    /// 最近一次系统真实定位与目标点的距离，用于识别远距离改点并切换飞行模式引导。
+    private var targetDistanceFromReal: Double?
+    private var isDistantJump: Bool { (targetDistanceFromReal ?? 0) > 15_000 }
     private var watchdogTask: Task<Void, Never>?
     private var postRefreshRecoveryTask: Task<Void, Never>?
     private var refreshCountdownTask: Task<Void, Never>?
@@ -121,6 +124,7 @@ final class RelocGPSEngine: ObservableObject {
         stopInternal(resetStatus: false)
         currentTarget = target
         startSession(target: target, signer: signer)
+        targetDistanceFromReal = nil
         try? await Task.sleep(nanoseconds: 1_200_000_000)
     }
 
@@ -140,6 +144,7 @@ final class RelocGPSEngine: ObservableObject {
         isRunning = false
         isConfirmed = false
         needsLocationServiceRefresh = false
+        targetDistanceFromReal = nil
         statusText = "已停止外设定位"
         snapshotActiveSentences = []
         snapshotPacketsAcknowledged = 0
@@ -162,6 +167,7 @@ final class RelocGPSEngine: ObservableObject {
         isRunning = false
         isConfirmed = false
         needsLocationServiceRefresh = false
+        targetDistanceFromReal = nil
         snapshotLinkReady = false
         snapshotIdentified = false
         snapshotAuthenticated = false
@@ -196,6 +202,7 @@ final class RelocGPSEngine: ObservableObject {
         isRunning = true
         isConfirmed = false
         needsLocationServiceRefresh = false
+        targetDistanceFromReal = nil
         lastError = nil
         snapshotLinkReady = false
         snapshotIdentified = false
@@ -470,12 +477,16 @@ final class RelocGPSEngine: ObservableObject {
         locationRefreshRetryCount = 0
         lastAuthStatus = keepAlive?.authorizationStatus
         needsLocationServiceRefresh = true
+        let distant = isDistantJump || locationRefreshRetryCount > 0
+        let guideSeconds = distant ? max(25, Self.refreshCountdownSeconds) : Self.refreshCountdownSeconds
         LocationRefreshPresenter.shared.startLocationRefreshGuide(
-            countdownSeconds: Self.refreshCountdownSeconds,
-            isDistant: true
+            countdownSeconds: guideSeconds,
+            isDistant: distant
         )
-        session?.triggerFastBurst(seconds: max(60.0, Double(Self.refreshCountdownSeconds) + 40.0))
-        statusText = "正在引导刷新定位服务：请按画中画倒计时操作"
+        session?.triggerFastBurst(seconds: max(60.0, Double(guideSeconds) + 40.0))
+        statusText = distant
+            ? "正在引导远距离刷新：先开飞行模式并彻底关闭 Wi‑Fi，再按画中画倒计时操作"
+            : "正在引导刷新定位服务：请按画中画倒计时操作"
         appendLog("location_refresh_guide_started")
         pendingSettingsJumpTask?.cancel()
         pendingSettingsJumpTask = Task { @MainActor [weak self] in
@@ -520,7 +531,7 @@ final class RelocGPSEngine: ObservableObject {
         postRefreshRecoveryTask?.cancel()
         postRefreshRecoveryTask = nil
         keepAlive?.beginTransientBackgroundBridge(reason: "Songguo.LocationRefreshCountdown")
-        let baseCountdown = Self.refreshCountdownSeconds
+        let baseCountdown = isDistantJump ? max(25, Self.refreshCountdownSeconds) : Self.refreshCountdownSeconds
         let rawCountdown = locationRefreshRetryCount > 0 ? max(baseCountdown, 25) : baseCountdown
         let countdownTotal = max(5, min(30, rawCountdown))
         statusText = "定位服务已关闭，请等待倒计时结束后重新打开"
@@ -602,7 +613,7 @@ final class RelocGPSEngine: ObservableObject {
             guard !Task.isCancelled, self.sessionID == id, self.isRunning, !self.isConfirmed,
                   !self.isLocationRefreshGuideActive else { return }
             self.needsLocationServiceRefresh = true
-            self.statusText = "需要刷新定位服务：设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开"
+            self.statusText = "需要刷新定位服务：先开飞行模式并彻底关闭 Wi‑Fi，再到 设置 → 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开"
             self.appendLog("post_refresh_still_blocked")
         }
     }
@@ -651,7 +662,7 @@ final class RelocGPSEngine: ObservableObject {
                 headline: L10n.tr("pip.step3.retry_longer.headline"),
                 subtitle: L10n.format("pip.step3.retry_longer.subtitle", nextSecs)
             )
-            self.statusText = "还需要再刷新一次定位服务：请按画中画提示再关闭 \(nextSecs) 秒后打开"
+            self.statusText = "还需要再刷新一次定位服务：请保持飞行模式并彻底关闭 Wi‑Fi，按画中画提示再关闭 \(nextSecs) 秒后打开"
             self.appendLog("post_refresh_retry_longer next=\(nextSecs)")
         }
     }
@@ -667,6 +678,12 @@ final class RelocGPSEngine: ObservableObject {
             return
         }
         if telemetry.isProducedByAccessory == false {
+            if let target = currentTarget {
+                targetDistanceFromReal = Self.distanceMeters(
+                    lat1: telemetry.latitude, lon1: telemetry.longitude,
+                    lat2: target.latitude, lon2: target.longitude
+                )
+            }
             // 内部真实定位：留给停用时做平滑回退，不当作外设定位成功。
             session?.setFallbackRealLocation(
                 TargetLocation(latitude: telemetry.latitude, longitude: telemetry.longitude, altitude: telemetry.altitude)
@@ -781,7 +798,7 @@ final class RelocGPSEngine: ObservableObject {
             guard !Task.isCancelled, self.sessionID == id, self.isRunning else { return }
             if !self.isConfirmed {
                 self.needsLocationServiceRefresh = true
-                self.statusText = "需要刷新定位服务：正在打开定位服务设置并显示倒计时引导…"
+                self.statusText = "需要刷新定位服务：正在打开定位服务设置；远距离改点请先开飞行模式并彻底关闭 Wi‑Fi"
                 self.appendLog("needs_location_service_refresh")
                 self.launchLocationRefreshGuide()
             }
@@ -803,7 +820,7 @@ final class RelocGPSEngine: ObservableObject {
             if isConfirmed {
                 lines.append("✅ 外设定位已生效：CoreLocation 返回 isProducedByAccessory=true")
             } else if needsLocationServiceRefresh {
-                lines.append("⚠️ 等待刷新定位服务：设置 → 隐私与安全性 → 定位服务 关闭约 18 秒后再打开")
+                lines.append("⚠️ 等待刷新定位服务：远距离改点先开飞行模式并彻底关闭 Wi‑Fi；设置 → 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开")
             } else {
                 lines.append("⏳ 外设定位启动中，等待系统确认…")
             }

@@ -222,7 +222,7 @@ final class AppModel: ObservableObject {
     var statusMessage: String {
         if !errorMessage.isEmpty { return errorMessage }
         if localMode && relocNeedsRefresh {
-            return "外设定位等待系统刷新：若在设置 App 列表，点左上角返回设置首页，再到 隐私与安全性 → 定位服务 关闭约 18 秒后再打开，回来自动生效"
+            return "外设定位等待系统刷新：远距离改点先开飞行模式并彻底关闭 Wi‑Fi；若在设置 App 列表，点左上角返回设置首页，再到 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开，回来自动生效"
         }
         if !noticeMessage.isEmpty { return noticeMessage }
         if let d = selectedDevice, !d.lastError.isEmpty { return d.lastError }
@@ -663,7 +663,7 @@ final class AppModel: ObservableObject {
                 if relocConfirmed {
                     noticeMessage = "已把本机定位改到「\(title)」，外设定位已生效"
                 } else if relocNeedsRefresh {
-                    noticeMessage = "外设定位已启动，需要刷新定位服务后生效（见上方提示）"
+                    noticeMessage = "外设定位已启动，需要刷新定位服务后生效（远距离改点先开飞行模式并彻底关闭 Wi‑Fi，见上方提示）"
                 } else {
                     noticeMessage = "已把本机定位改到「\(title)」，正在等待系统确认外设定位…"
                 }

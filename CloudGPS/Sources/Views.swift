@@ -1043,7 +1043,7 @@ struct AccountSheet: View {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: model.relocConfirmed ? "checkmark.circle.fill" : (model.relocNeedsRefresh ? "exclamationmark.triangle.fill" : (model.relocRunning ? "circle.dotted" : "circle.dashed")))
                             .foregroundColor(model.relocConfirmed ? .sgTeal : (model.relocNeedsRefresh ? .sgWarn : .sgMuted))
-                        Text(model.relocConfirmed ? "外设定位已生效：纯 5G、关闭 Wi‑Fi、App 划掉重开后可继续改" : (model.relocNeedsRefresh ? "需要刷新定位服务：设置 → 隐私与安全性 → 定位服务，关闭约 18 秒后再打开" : (model.relocRunning ? model.relocStatusText : "点「改到此处」启动本机外设定位（无需 Shadowrocket / 配对文件）")))
+                        Text(model.relocConfirmed ? "外设定位已生效：可切换其他 App 使用；如恢复网络后被拉回，改点时请保持飞行模式并彻底关闭 Wi‑Fi" : (model.relocNeedsRefresh ? "需要刷新定位服务：远距离改点先开飞行模式并彻底关闭 Wi‑Fi，再到 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开" : (model.relocRunning ? model.relocStatusText : "点「改到此处」启动本机外设定位（无需 Shadowrocket / 配对文件）")))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(model.relocConfirmed ? .sgTeal : (model.relocNeedsRefresh ? .sgWarn : .sgMuted))
                             .fixedSize(horizontal: false, vertical: true)
