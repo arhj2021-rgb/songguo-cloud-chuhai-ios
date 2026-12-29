@@ -25,54 +25,11 @@ final class EMProxyServer {
 
     func startIfNeeded() {
         guard !running else { return }
-        startUDPProbe()
-    }
-
-    /// 临时诊断：不启动 EMProxy，直接占住 UDP 127.0.0.1:51820，记录小火箭 WireGuard 是否有包发进来。
-    private func startUDPProbe() {
-        let fd = socket(AF_INET, SOCK_DGRAM, 0)
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(51820).bigEndian
-        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
-        let br = withUnsafePointer(to: &addr) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        let err = errno
-        NSLog("SONGGUO_UDPPROBE bind=%d errno=%d fd=%d", br, err, fd)
-        if br != 0 { close(fd); return }
-        running = true
-        let t = Thread { [weak self] in self?.udpProbeLoop(fd) }
-        t.name = "songguo.udpprobe"
-        t.start()
-        lastReturnCode = 0
-    }
-
-    private func udpProbeLoop(_ fd: Int32) {
-        while true {
-            var buf = [UInt8](repeating: 0, count: 2048)
-            var peer = sockaddr_in()
-            var plen = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let n = buf.withUnsafeMutableBytes { raw -> ssize_t in
-                guard let base = raw.baseAddress else { return -1 }
-                return withUnsafeMutablePointer(to: &peer) { p in
-                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
-                        recvfrom(fd, base, raw.count, 0, sp, &plen)
-                    }
-                }
-            }
-            if n <= 0 { continue }
-            let hex = buf.prefix(min(Int(n), 16)).map { String(format: "%02x", $0) }.joined()
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            _ = withUnsafePointer(to: &peer) { p in
-                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
-                    getnameinfo(sp, socklen_t(MemoryLayout<sockaddr_in>.size), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
-                }
-            }
-            let port = Int(UInt16(bigEndian: peer.sin_port))
-            NSLog("SONGGUO_UDPPROBE recv n=%d from=%@:%d hex=%@", n, String(cString: host), port, hex)
-        }
+        set_log_callback(songguoEMLogCallback)
+        let code = bindAddress.withCString { start_emotional_damage($0) }
+        lastReturnCode = code
+        running = (code == 0)
+        NSLog("SONGGUO_EMP start %@ ret=%d running=%d", bindAddress, code, running ? 1 : 0)
     }
 
     /// 临时自检：确认 EMProxy 是否真的绑住 UDP 127.0.0.1:51820、garbage 包是否被 ICMP 拒绝，
