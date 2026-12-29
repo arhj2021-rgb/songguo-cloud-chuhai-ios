@@ -106,7 +106,7 @@ final class LoopbackRelay: @unchecked Sendable {
         dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         dst.sin_family = sa_family_t(AF_INET)
         dst.sin_port = targetPort.bigEndian
-        inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr)
+        inet_pton(AF_INET, localIP, &dst.sin_addr)
         let cr = withUnsafePointer(to: &dst) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(up, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
