@@ -468,13 +468,14 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
-        // 连 10.7.0.1:49152，由 App 内 EMProxy 接收小火箭 WireGuard 规则流量并换源地址回本机 remotepairingd。
+        // 连本机中继；中继用 127.0.0.1 作源连 10.7.0.1:49152，经小火箭 WG 规则进 EMProxy 互换后回到本机 remotepairingd。
+        let relayPort = LoopbackRelay.shared.startIfNeeded()
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
-            throw LocalGPSError(step: "地址", message: "无效回环地址 \(host)")
+        addr.sin_port = relayPort.bigEndian
+        guard inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1 else {
+            throw LocalGPSError(step: "地址", message: "无效回环地址 127.0.0.1")
         }
 
         var pairingHandle: OpaquePointer?

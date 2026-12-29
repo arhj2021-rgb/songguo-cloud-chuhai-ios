@@ -75,8 +75,9 @@ final class LoopbackRelay: @unchecked Sendable {
 
     private func handleClient(_ client: Int32) {
         defer { close(client) }
-        // 试验：用 127.0.0.2（仍在回环段但不等同 127.0.0.1）作源地址，看 remotepairingd 是否只拒绝 127.0.0.1。
-        let localIP = "127.0.0.2"
+        // EMProxy 会把内层源/目的 IP 互换：源必须是 127.0.0.1，互换后目的才会回到 127.0.0.1:49152
+        // 命中本机 remotepairingd，而它看到的来源是 10.7.0.1（非回环）。
+        let localIP = "127.0.0.1"
         let up = socket(AF_INET, SOCK_STREAM, 0)
         guard up >= 0 else { return }
         defer { close(up) }
@@ -100,16 +101,12 @@ final class LoopbackRelay: @unchecked Sendable {
             NSLog("SONGGUO_RELAY bind local %@ failed errno=%d", localIP, errno)
             return
         }
-        // 强制该连接走 lo0，避免绑了蜂窝/Wi-Fi 源地址后被路由到外网导致超时。
-        let ifIndex = if_nametoindex("lo0")
-        var boundIf = ifIndex
-        let boundRet = setsockopt(up, IPPROTO_IP, IP_BOUND_IF, &boundIf, socklen_t(MemoryLayout<UInt32>.size))
-        if boundRet != 0 { NSLog("SONGGUO_RELAY IP_BOUND_IF lo0 failed errno=%d idx=%u", errno, ifIndex) }
+        // 不再绑定 lo0，目的改成 10.7.0.1，让 SYN 进小火箭 TUN → WG → EMProxy 互换地址。
         var dst = sockaddr_in()
         dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         dst.sin_family = sa_family_t(AF_INET)
         dst.sin_port = targetPort.bigEndian
-        inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr)
+        inet_pton(AF_INET, "10.7.0.1", &dst.sin_addr)
         let cr = withUnsafePointer(to: &dst) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(up, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
