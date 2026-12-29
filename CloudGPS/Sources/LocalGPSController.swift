@@ -25,7 +25,7 @@ final class LocalGPSController: @unchecked Sendable {
         static let send: TimeInterval = 15
     }
 
-    private let host = "127.0.0.1"
+    private let host = "10.7.0.1"
     private let port: UInt16 = 49152
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
@@ -468,15 +468,13 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
-        // remotepairingd 会把来源 127.0.0.1 的连接 RST；RPPairing 客户端先连本机中继，
-        // 中继改用手机当前蜂窝/Wi‑Fi 网卡 IP 做源地址回连 127.0.0.1:49152，不需要小火箭/电脑。
-        let relayPort = LoopbackRelay.shared.startIfNeeded()
+        // 连 10.7.0.1:49152，由 App 内 EMProxy + 小火箭「包含路由 10.7.0.1/32」+ 规则分流到本地 WG 送回本机。
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = relayPort.bigEndian
-        guard inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1 else {
-            throw LocalGPSError(step: "地址", message: "无效回环地址 127.0.0.1")
+        addr.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
+            throw LocalGPSError(step: "地址", message: "无效回环地址 \(host)")
         }
 
         var pairingHandle: OpaquePointer?
