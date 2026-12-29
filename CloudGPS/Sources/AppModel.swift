@@ -43,14 +43,34 @@ final class AppModel: ObservableObject {
         restorePersistedSimState()
     }
 
-    /// Reloc 虚拟外设会话随 App 进程结束而断开：App 被划掉重开后系统定位已回到真实位置，
-    /// 冷启动不沿用旧的“模拟中/已锁定”状态，保证重新打开后能直接选新点并点「改到此处」。
+    /// 小火箭定位通道（Reloc2）坐标保存在 VPS 服务端，App 杀掉重开后仍然生效；
+    /// 冷启动恢复上次下发的目标点与状态，界面不会误显示成真实位置。
     private func restorePersistedSimState() {
-        clearPersistedSimState()
-        localSimulating = false
-        localLat = nil
-        localLon = nil
-        isLocked = false
+        let d = UserDefaults.standard
+        guard d.bool(forKey: Self.simActiveKey),
+              d.object(forKey: Self.simLatKey) != nil,
+              d.object(forKey: Self.simLonKey) != nil else {
+            clearPersistedSimState()
+            localSimulating = false
+            localLat = nil
+            localLon = nil
+            isLocked = false
+            return
+        }
+        let lat = d.double(forKey: Self.simLatKey)
+        let lon = d.double(forKey: Self.simLonKey)
+        localSimulating = true
+        localLat = lat
+        localLon = lon
+        isLocked = d.bool(forKey: Self.simLockedKey)
+        targetLat = lat
+        targetLon = lon
+        let savedName = d.string(forKey: Self.simNameKey) ?? ""
+        targetName = savedName.isEmpty ? "当前模拟位置" : savedName
+        latText = String(format: "%.6f", lat)
+        lonText = String(format: "%.6f", lon)
+        targetEdited = false
+        centerMap(lat: lat, lon: lon, span: 0.06)
     }
 
     private func persistSimState() {
@@ -131,6 +151,8 @@ final class AppModel: ObservableObject {
     @Published var relocConfirmed: Bool = false
     @Published var relocNeedsRefresh: Bool = false
     @Published var relocStatusText: String = "未启动"
+    // 小火箭定位通道（Reloc2）状态：由 App 下发坐标并自动拉起小火箭
+    @Published var reloc2ChannelText: String = "小火箭定位通道待命"
 
     // iOS 端只与云端一对一匹配本机，不列出/不控制账号下的其他 iPhone。
     @Published var cloudSelfMatched: Bool = false
@@ -205,10 +227,8 @@ final class AppModel: ObservableObject {
     var selectedStatusText: String {
         guard let d = selectedDevice else { return "未选择设备" }
         if localMode {
-            if relocConfirmed { return "外设定位已生效" }
-            if relocNeedsRefresh { return "需刷新定位服务" }
-            if relocRunning { return "外设定位启动中…" }
-            return d.isSimulating ? "本机控制 · 模拟定位中" : "本机控制 · 待改定位"
+            if localSimulating { return "定位已生效" }
+            return "本机控制 · 待改定位"
         }
         if d.pending { return "等待生效…" }
         if d.online {
@@ -221,9 +241,6 @@ final class AppModel: ObservableObject {
 
     var statusMessage: String {
         if !errorMessage.isEmpty { return errorMessage }
-        if localMode && relocNeedsRefresh {
-            return "外设定位等待系统刷新：远距离改点先开飞行模式并彻底关闭 Wi‑Fi；若在设置 App 列表，点左上角返回设置首页，再到 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开，回来自动生效"
-        }
         if !noticeMessage.isEmpty { return noticeMessage }
         if let d = selectedDevice, !d.lastError.isEmpty { return d.lastError }
         return ""
@@ -234,23 +251,13 @@ final class AppModel: ObservableObject {
     }
 
     func syncRelocState() {
-        let engine = RelocGPSEngine.shared
-        let wasConfirmed = relocConfirmed
-        let wasNeedsRefresh = relocNeedsRefresh
-        relocRunning = engine.isRunning
-        relocConfirmed = engine.isConfirmed
-        relocNeedsRefresh = engine.needsLocationServiceRefresh
-        relocStatusText = engine.statusText
-        localLinkWarm = engine.isRunning
-        if engine.isConfirmed && !wasConfirmed {
-            noticeMessage = "外设定位已生效 ✓ 已改到「\(targetTitle)」"
-        }
-        if !engine.isConfirmed && wasConfirmed {
-            noticeMessage = "系统真实定位重新接管，正在自动重试；若弹出飞行模式刷新引导请按提示操作"
-        }
-        if engine.needsLocationServiceRefresh && !wasNeedsRefresh {
-            noticeMessage = ""
-        }
+        // 旧版内置虚拟外设引擎只保留代码不再启用；本机定位改由「小火箭定位通道」下发。
+        relocRunning = localSimulating
+        relocConfirmed = localSimulating
+        relocNeedsRefresh = false
+        relocStatusText = localSimulating ? "小火箭定位已下发" : "小火箭定位通道待命"
+        localLinkWarm = localSimulating
+        reloc2ChannelText = localSimulating ? "小火箭定位已生效（VPS 已保存坐标）" : "小火箭定位通道待命"
     }
 
     func detectLocalMode() {
@@ -270,13 +277,13 @@ final class AppModel: ObservableObject {
         devices = []
         targetEdited = false
         syncRelocState()
-        noticeMessage = "本机外设定位已就绪：直接选点后点「改到此处」即可，无需 Shadowrocket"
+        noticeMessage = "本机定位已就绪：选点后点「改到此处」，小火箭会自动切换定位通道"
     }
 
     func runDiagnostics() async {
         guard !diagnosticsRunning else { return }
         diagnosticsRunning = true
-        let result = await LocalGPSController.shared.diagnose()
+        let result = await Reloc2Controller.shared.diagnose()
         syncRelocState()
         localLog = result
         if result.contains("❌") {
@@ -284,10 +291,17 @@ final class AppModel: ObservableObject {
             noticeMessage = ""
         } else {
             errorMessage = ""
-            noticeMessage = "本机外设定位检测完成"
+            noticeMessage = "小火箭定位通道检测完成"
         }
         diagnosticsRunning = false
         await syncCloudSelf(force: true)
+    }
+
+    /// 首次安装/修复小火箭定位：一键导入节点配置 + 分流模块 + 切「配置」模式并连接。
+    func installReloc2Setup() {
+        errorMessage = ""
+        noticeMessage = "正在拉起小火箭导入定位配置，弹窗请点「允许 / 安装」…"
+        Reloc2Controller.shared.installSetup()
     }
 
     func startPolling() {
@@ -422,7 +436,7 @@ final class AppModel: ObservableObject {
             // 外设定位模式不依赖配对文件：保留云端收藏/登录，但不假装已配对到云端。
             cloudSelfMatched = false
             cloudSyncError = ""
-            cloudSelfName = "本机外设模式"
+            cloudSelfName = "本机定位模式"
             return
         }
         lastHeartbeatAt = Date()
@@ -655,22 +669,22 @@ final class AppModel: ObservableObject {
         let title = targetTitle
         if localMode {
             do {
-                try await LocalGPSController.shared.setLocation(latitude: lat, longitude: lon)
+                try await Reloc2Controller.shared.save(lat: lat, lon: lon)
                 targetEdited = false
                 isLocked = true
                 localSimulating = true
                 localLat = lat
                 localLon = lon
                 persistSimState()
-                syncRelocState()
-                if relocConfirmed {
-                    noticeMessage = "已把本机定位改到「\(title)」，外设定位已生效"
-                } else if relocNeedsRefresh {
-                    noticeMessage = "外设定位已启动，需要刷新定位服务后生效（远距离改点先开飞行模式并彻底关闭 Wi‑Fi，见上方提示）"
-                } else {
-                    noticeMessage = "已把本机定位改到「\(title)」，正在等待系统确认外设定位…"
-                }
+                relocConfirmed = true
+                relocNeedsRefresh = false
+                reloc2ChannelText = "小火箭定位已生效（VPS 已保存坐标）"
+                noticeMessage = "已把本机定位改到「\(title)」，正在自动切换小火箭定位通道…"
                 await syncCloudSelf(force: true)
+                // 坐标已下发成功：自动把小火箭切到「配置」分流并保持连接
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                Reloc2Controller.shared.activateShadowrocket()
+                noticeMessage = "已把本机定位改到「\(title)」✓ 等 5 秒看地图/查找；首次或换城市后如果还不动，重启手机一次即可"
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -705,15 +719,17 @@ final class AppModel: ObservableObject {
         busy = true
         if localMode {
             do {
-                try await LocalGPSController.shared.restoreRealLocation()
+                try await Reloc2Controller.shared.clear()
                 resetTargetAfterRestore()
                 localSimulating = false
                 localLat = nil
                 localLon = nil
                 clearPersistedSimState()
                 isLocked = false
+                relocConfirmed = false
+                reloc2ChannelText = "小火箭定位通道待命"
                 syncRelocState()
-                noticeMessage = "已停止外设定位；若系统仍缓存上次位置，到 设置 → 隐私与安全性 → 定位服务 关闭再打开即可恢复真实位置"
+                noticeMessage = "已恢复真实定位；等 5 秒看地图，若还停在旧位置重启手机一次即可"
                 await syncCloudSelf(force: true)
             } catch {
                 errorMessage = error.localizedDescription

@@ -27,6 +27,7 @@
 		<string>itms-services</string>
 		<string>sidestore</string>
 		<string>shortcuts</string>
+		<string>shadowrocket</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
