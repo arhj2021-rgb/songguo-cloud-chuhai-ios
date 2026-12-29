@@ -75,10 +75,8 @@ final class LoopbackRelay: @unchecked Sendable {
 
     private func handleClient(_ client: Int32) {
         defer { close(client) }
-        guard let localIP = pickLocalIPv4() else {
-            NSLog("SONGGUO_RELAY no non-loopback IPv4")
-            return
-        }
+        // 试验：用 127.0.0.2（仍在回环段但不等同 127.0.0.1）作源地址，看 remotepairingd 是否只拒绝 127.0.0.1。
+        let localIP = "127.0.0.2"
         let up = socket(AF_INET, SOCK_STREAM, 0)
         guard up >= 0 else { return }
         defer { close(up) }
