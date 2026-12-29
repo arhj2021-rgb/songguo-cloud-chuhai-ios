@@ -38,21 +38,14 @@ final class LocalGPSController: @unchecked Sendable {
 
     private init() {}
 
-    private var relocWarm = false
-    private let relocWarmLock = NSLock()
-
-    /// 本机外设定位会话是否已经启动并保持（纯 5G / 无 VPN / 无需配对文件）。
+    /// 是否已经建立并保持着 RPPairing 长连接。iOS 的本机配对监听只在连上 Wi‑Fi 时开放新连接，
+    /// 但已经建立的 TCP 连接在切到蜂窝后仍然有效，所以所有操作必须优先复用这条长连接。
     var hasOpenLink: Bool {
-        relocWarmLock.lock()
-        defer { relocWarmLock.unlock() }
-        return relocWarm
+        queue.sync { adapter != nil }
     }
 
-    /// 显式断开长连接并停止外设定位会话。
+    /// 显式断开长连接（下次操作需要重新连 Wi‑Fi 建链）。
     func resetLink() {
-        relocWarmLock.lock()
-        relocWarm = false
-        relocWarmLock.unlock()
         queue.sync { closeLocked() }
     }
 
@@ -320,9 +313,45 @@ final class LocalGPSController: @unchecked Sendable {
     // MARK: - Public actions
 
     /// 完整跑一遍：回环 → 配对 → DDI → 定位服务，返回每一步结果，供界面显示与排查。
-    /// 本机外设定位诊断：检查内置 MFi 凭据、外设会话、系统订阅与核心事件。
+    /// 已保持长连接时不再新建 TCP 探测，避免断 Wi‑Fi 后被 iOS 拒绝新连接而误报。
     func diagnose() async -> String {
-        await RelocGPSEngine.shared.diagnosticReport()
+        var lines: [String] = []
+        if hasOpenLink {
+            lines.append("✅ 复用已保持的本机通道（未重新建链）")
+            do {
+                lines.append(contentsOf: try await diagnoseSteps())
+                return lines.joined(separator: "\n")
+            } catch {
+                // 旧 DVT 通道可能已失效；只有当前确实能新建回环连接（例如已切回 Wi‑Fi）时才重建整条隧道。
+                // 5G 下新 TCP 本来就会被 iOS 拒绝，不能因此把还活着的 RPPairing 长连接关掉。
+                let (ok, _) = await probeLoopback()
+                if ok {
+                    resetLink()
+                    lines = ["✅ 旧通道已失效，已重新建立回环连接"]
+                    do {
+                        lines.append(contentsOf: try await diagnoseSteps())
+                    } catch {
+                        lines.append("❌ \(error.localizedDescription)")
+                    }
+                    return lines.joined(separator: "\n")
+                }
+                lines.append("❌ 本机通道已断开：\(error.localizedDescription)")
+                lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
+                return lines.joined(separator: "\n")
+            }
+        }
+        let (ok, msg) = await probeLoopback()
+        lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
+        guard ok else {
+            lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
+            return lines.joined(separator: "\n")
+        }
+        do {
+            lines.append(contentsOf: try await diagnoseSteps())
+        } catch {
+            lines.append("❌ \(error.localizedDescription)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func diagnoseSteps() async throws -> [String] {
@@ -347,12 +376,20 @@ final class LocalGPSController: @unchecked Sendable {
         return lines
     }
 
-    /// 使用内置 Reloc 虚拟外设定位内核（纯 5G / 无 VPN / 无需配对文件）。
     func setLocation(latitude: Double, longitude: Double) async throws {
-        try await RelocGPSEngine.shared.setLocation(latitude: latitude, longitude: longitude)
-        relocWarmLock.lock()
-        relocWarm = true
-        relocWarmLock.unlock()
+        do {
+            try await setLocationFlow(latitude: latitude, longitude: longitude)
+        } catch {
+            // 5G 下不能靠新 TCP 探测判断通道死活，失败时保留现有 RPPairing 长连接；
+            // 只有当前确实能新建回环连接（例如切回 Wi‑Fi）时才整条重建再试。
+            let (ok, _) = await probeLoopback()
+            if ok {
+                resetLink()
+                try await setLocationFlow(latitude: latitude, longitude: longitude)
+                return
+            }
+            throw error
+        }
     }
 
     private func setLocationFlow(latitude: Double, longitude: Double) async throws {
@@ -371,12 +408,20 @@ final class LocalGPSController: @unchecked Sendable {
         try await setLocationLocked(latitude: latitude, longitude: longitude)
     }
 
-    /// 停止本机虚拟外设会话，交还系统真实定位（必要时在系统设置里重开定位服务即可立即清除缓存）。
     func restoreRealLocation() async throws {
-        await RelocGPSEngine.shared.stop()
-        relocWarmLock.lock()
-        relocWarm = false
-        relocWarmLock.unlock()
+        // App 被划掉重开后内存里的连接为空，但系统定位仍是模拟态；必须重新走一遍
+        // 回环 → 配对 → DDI → 定位服务，再 clear，不能因为 location == nil 就直接返回。
+        do {
+            try await restoreRealLocationFlow()
+        } catch {
+            let (ok, _) = await probeLoopback()
+            if ok {
+                resetLink()
+                try await restoreRealLocationFlow()
+                return
+            }
+            throw error
+        }
     }
 
     private func restoreRealLocationFlow() async throws {

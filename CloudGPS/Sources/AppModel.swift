@@ -38,19 +38,35 @@ final class AppModel: ObservableObject {
     private static let simLockedKey = "cg_local_sim_locked_v1"
 
     init() {
-        // 本机定位改走内置 Reloc 虚拟外设内核，不再启动 EMProxy/Shadowrocket 回环服务。
+        EMProxyServer.shared.startIfNeeded()
         localPlaces = AppModel.loadLocalPlaces()
         restorePersistedSimState()
     }
 
-    /// Reloc 虚拟外设会话随 App 进程结束而断开：App 被划掉重开后系统定位已回到真实位置，
-    /// 冷启动不沿用旧的“模拟中/已锁定”状态，保证重新打开后能直接选新点并点「改到此处」。
+    /// App 被系统划掉后，iOS 的模拟定位仍会保持；重开时恢复界面状态，避免误显示“真实定位”
+    /// 并保证「恢复真实位置」仍能重新连上定位服务完成清除。
     private func restorePersistedSimState() {
-        clearPersistedSimState()
-        localSimulating = false
-        localLat = nil
-        localLon = nil
-        isLocked = false
+        let d = UserDefaults.standard
+        guard d.bool(forKey: Self.simActiveKey),
+              d.object(forKey: Self.simLatKey) != nil,
+              d.object(forKey: Self.simLonKey) != nil else { return }
+        let lat = d.double(forKey: Self.simLatKey)
+        let lon = d.double(forKey: Self.simLonKey)
+        guard lat >= -90, lat <= 90, lon >= -180, lon <= 180 else { return }
+        let name = d.string(forKey: Self.simNameKey) ?? "当前模拟位置"
+        localSimulating = true
+        localLat = lat
+        localLon = lon
+        targetLat = lat
+        targetLon = lon
+        targetName = name
+        latText = String(format: "%.6f", lat)
+        lonText = String(format: "%.6f", lon)
+        isLocked = (d.object(forKey: Self.simLockedKey) as? Bool) ?? true
+        region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: lat, longitude: lon),
+            span: MKCoordinateSpan(latitudeDelta: 0.06, longitudeDelta: 0.06)
+        )
     }
 
     private func persistSimState() {
@@ -126,12 +142,6 @@ final class AppModel: ObservableObject {
     @Published var diagnosticsRunning: Bool = false
     @Published var localLinkWarm: Bool = false
 
-    // 内置 Reloc 虚拟外设定位引擎状态（由 syncRelocState 定时同步到界面）。
-    @Published var relocRunning: Bool = false
-    @Published var relocConfirmed: Bool = false
-    @Published var relocNeedsRefresh: Bool = false
-    @Published var relocStatusText: String = "未启动"
-
     // iOS 端只与云端一对一匹配本机，不列出/不控制账号下的其他 iPhone。
     @Published var cloudSelfMatched: Bool = false
     @Published var cloudSelfDeviceID: String = ""
@@ -148,8 +158,7 @@ final class AppModel: ObservableObject {
     private var targetEdited: Bool = false
     private var pollTask: Task<Void, Never>?
 
-    // 内置 Reloc 虚拟外设定位始终可用：不需要配对文件、不需要 Shadowrocket/VPN。
-    var hasLocalPairing: Bool { true }
+    var hasLocalPairing: Bool { LocalGPSController.shared.hasPairingFile }
 
     var selectedDevice: CloudDevice? {
         if localMode {
@@ -204,12 +213,7 @@ final class AppModel: ObservableObject {
 
     var selectedStatusText: String {
         guard let d = selectedDevice else { return "未选择设备" }
-        if localMode {
-            if relocConfirmed { return "外设定位已生效" }
-            if relocNeedsRefresh { return "需刷新定位服务" }
-            if relocRunning { return "外设定位启动中…" }
-            return d.isSimulating ? "本机控制 · 模拟定位中" : "本机控制 · 待改定位"
-        }
+        if localMode { return d.isSimulating ? "本机控制 · 模拟定位中" : "本机控制 · 真实定位" }
         if d.pending { return "等待生效…" }
         if d.online {
             if d.isSimulating { return "在线 · 模拟定位中" }
@@ -221,9 +225,6 @@ final class AppModel: ObservableObject {
 
     var statusMessage: String {
         if !errorMessage.isEmpty { return errorMessage }
-        if localMode && relocNeedsRefresh {
-            return "外设定位等待系统刷新：远距离改点先开飞行模式并彻底关闭 Wi‑Fi；若在设置 App 列表，点左上角返回设置首页，再到 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开，回来自动生效"
-        }
         if !noticeMessage.isEmpty { return noticeMessage }
         if let d = selectedDevice, !d.lastError.isEmpty { return d.lastError }
         return ""
@@ -233,32 +234,12 @@ final class AppModel: ObservableObject {
         !errorMessage.isEmpty || (selectedDevice?.lastError.isEmpty == false && noticeMessage.isEmpty)
     }
 
-    func syncRelocState() {
-        let engine = RelocGPSEngine.shared
-        let wasConfirmed = relocConfirmed
-        let wasNeedsRefresh = relocNeedsRefresh
-        relocRunning = engine.isRunning
-        relocConfirmed = engine.isConfirmed
-        relocNeedsRefresh = engine.needsLocationServiceRefresh
-        relocStatusText = engine.statusText
-        localLinkWarm = engine.isRunning
-        if engine.isConfirmed && !wasConfirmed {
-            noticeMessage = "外设定位已生效 ✓ 已改到「\(targetTitle)」"
-        }
-        if !engine.isConfirmed && wasConfirmed {
-            noticeMessage = "系统真实定位重新接管，正在自动重试；若弹出飞行模式刷新引导请按提示操作"
-        }
-        if engine.needsLocationServiceRefresh && !wasNeedsRefresh {
-            noticeMessage = ""
-        }
-    }
-
     func detectLocalMode() {
-        // 内置 Reloc 虚拟外设内核：无需配对文件，也不用 VPN，启动即可进入本机控制。
-        localMode = true
+        if LocalGPSController.shared.hasPairingFile {
+            localMode = true
+        }
         let savedUDID = LocalGPSController.shared.storedDeviceUDID
         if !savedUDID.isEmpty { cloudSelfUDID = savedUDID }
-        syncRelocState()
         loggedIn = APIClient.shared.isLoggedIn
     }
 
@@ -269,22 +250,25 @@ final class AppModel: ObservableObject {
         selectedID = nil
         devices = []
         targetEdited = false
-        syncRelocState()
-        noticeMessage = "本机外设定位已就绪：直接选点后点「改到此处」即可，无需 Shadowrocket"
+        if !hasLocalPairing {
+            noticeMessage = "还没有配对文件：请先用 Windows 配对工具给这台 iPhone 写入配对文件，再点「立即刷新设备与收藏」"
+        } else {
+            noticeMessage = "本机已配对，直接在手机上控制定位"
+        }
     }
 
     func runDiagnostics() async {
         guard !diagnosticsRunning else { return }
         diagnosticsRunning = true
         let result = await LocalGPSController.shared.diagnose()
-        syncRelocState()
         localLog = result
+        localLinkWarm = LocalGPSController.shared.hasOpenLink
         if result.contains("❌") {
-            errorMessage = result.components(separatedBy: "\n").first(where: { $0.contains("❌") }) ?? result
+            errorMessage = result.components(separatedBy: "\n").last ?? result
             noticeMessage = ""
         } else {
             errorMessage = ""
-            noticeMessage = "本机外设定位检测完成"
+            noticeMessage = "本机链路测试全部通过"
         }
         diagnosticsRunning = false
         await syncCloudSelf(force: true)
@@ -293,14 +277,9 @@ final class AppModel: ObservableObject {
     func startPolling() {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
-            var tick = 0
             while !Task.isCancelled {
-                self?.syncRelocState()
-                if tick % 3 == 0 {
-                    await self?.refresh(silent: true)
-                }
-                tick += 1
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await self?.refresh(silent: true)
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }
@@ -363,6 +342,9 @@ final class AppModel: ObservableObject {
             let (_, ps) = try await APIClient.shared.fetchDevices()
             cloudPlaces = ps
             lastUpdated = Date()
+            if !LocalGPSController.shared.hasPairingFile {
+                await restoreOwnPairingIfNeeded()
+            }
             if localMode {
                 await syncCloudSelf(force: false)
                 syncTargetFromDeviceIfNeeded(center: false)
@@ -418,13 +400,7 @@ final class AppModel: ObservableObject {
     func syncCloudSelf(force: Bool = false) async {
         guard localMode, APIClient.shared.isLoggedIn else { return }
         if !force, let t = lastHeartbeatAt, Date().timeIntervalSince(t) < 8 { return }
-        guard let sha = LocalGPSController.shared.pairingSHA256 else {
-            // 外设定位模式不依赖配对文件：保留云端收藏/登录，但不假装已配对到云端。
-            cloudSelfMatched = false
-            cloudSyncError = ""
-            cloudSelfName = "本机外设模式"
-            return
-        }
+        guard let sha = LocalGPSController.shared.pairingSHA256 else { return }
         lastHeartbeatAt = Date()
         var pos: [Double]?
         if localSimulating, let lat = localLat, let lon = localLon { pos = [lat, lon] }
@@ -662,14 +638,8 @@ final class AppModel: ObservableObject {
                 localLat = lat
                 localLon = lon
                 persistSimState()
-                syncRelocState()
-                if relocConfirmed {
-                    noticeMessage = "已把本机定位改到「\(title)」，外设定位已生效"
-                } else if relocNeedsRefresh {
-                    noticeMessage = "外设定位已启动，需要刷新定位服务后生效（远距离改点先开飞行模式并彻底关闭 Wi‑Fi，见上方提示）"
-                } else {
-                    noticeMessage = "已把本机定位改到「\(title)」，正在等待系统确认外设定位…"
-                }
+                localLinkWarm = LocalGPSController.shared.hasOpenLink
+                noticeMessage = "已把本机定位改到「\(title)」，已自动锁定"
                 await syncCloudSelf(force: true)
             } catch {
                 errorMessage = error.localizedDescription
@@ -711,9 +681,8 @@ final class AppModel: ObservableObject {
                 localLat = nil
                 localLon = nil
                 clearPersistedSimState()
-                isLocked = false
-                syncRelocState()
-                noticeMessage = "已停止外设定位；若系统仍缓存上次位置，到 设置 → 隐私与安全性 → 定位服务 关闭再打开即可恢复真实位置"
+                localLinkWarm = LocalGPSController.shared.hasOpenLink
+                noticeMessage = "已恢复本机真实定位"
                 await syncCloudSelf(force: true)
             } catch {
                 errorMessage = error.localizedDescription

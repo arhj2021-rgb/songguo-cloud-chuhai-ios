@@ -166,13 +166,13 @@ struct LoginView: View {
 
                 if model.hasLocalPairing {
                     VStack(alignment: .leading, spacing: 11) {
-                        Text("本机外设定位已就绪")
+                        Text("本机已配对")
                             .font(.system(size: 17, weight: .semibold))
-                        Text("这台 iPhone 已内置虚拟 MFi 外设定位，不需要配对文件，也不用连电脑或 Shadowrocket。")
+                        Text("这台 iPhone 已完成首次配对，可直接在手机上搜索地点、选点并修改整机定位，不再依赖 Windows。")
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
-                        Text("直接进入本机控制选点改定位：纯 5G、关闭 Wi‑Fi、松果 App 被划掉重开后，重新点「改到此处」即可再次生效。")
+                        Text("先在 Shadowrocket 设置里开启「包含路由 10.7.0.1/32」并连接（保持状态栏 VPN 图标）；之后纯 5G、关 Wi‑Fi、松果 App 被划掉重开后都能继续改定位。")
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
@@ -233,7 +233,7 @@ struct LoginView: View {
                 }
                 .sgCard()
 
-                Text("本应用为自用辅助端，不商用；可直接用本机外设定位，登录松果账号仅用于同步收藏")
+                Text("本应用为自用辅助端，不商用；保持 Shadowrocket 连接并登录松果账号即可独立使用")
                     .font(.system(size: 11.5))
                     .foregroundColor(.sgMuted)
                     .multilineTextAlignment(.center)
@@ -749,7 +749,7 @@ struct DevicePickerSheet: View {
                 if let d = model.selectedDevice {
                     DeviceRowCard(device: d, selected: true)
                 } else {
-                    Text("本机外设定位已内置在 App 中，无需配对文件。请返回主界面选点后点「改到此处」；本机只显示并控制这一台 iPhone，不显示也不能控制账号下的其他 iPhone。")
+                    Text("本机还没有配对文件。请用 Windows 配对工具通过 USB 给这台 iPhone 写入；之后本机只与云端匹配这一台，不显示也不能控制账号下的其他 iPhone。")
                         .font(.system(size: 13))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)
@@ -889,7 +889,6 @@ struct AccountSheet: View {
         if !model.loggedIn { return "未登录松果账号（本机控制不受影响）" }
         if model.cloudSelfMatched { return "已与云端一对一匹配 · 在线" }
         if !model.cloudSyncError.isEmpty { return "未匹配云端：\(model.cloudSyncError)" }
-        if model.localMode { return "本机外设模式（无需配对文件，云端仅同步收藏）" }
         return "正在匹配云端本机…"
     }
 
@@ -1034,19 +1033,18 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("本机定位由 App 内置的虚拟 MFi 外设 + NMEA 注入直接完成：不需要配对文件，也不需要 Shadowrocket/VPN；纯 5G、关闭 Wi‑Fi 均可用。登录松果账号只用于同步收藏。")
+                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 App 内置回环服务 + Shadowrocket「包含路由 10.7.0.1/32」直接修改，纯 5G 可用。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
 
                 if model.localMode {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: model.relocConfirmed ? "checkmark.circle.fill" : (model.relocNeedsRefresh ? "exclamationmark.triangle.fill" : (model.relocRunning ? "circle.dotted" : "circle.dashed")))
-                            .foregroundColor(model.relocConfirmed ? .sgTeal : (model.relocNeedsRefresh ? .sgWarn : .sgMuted))
-                        Text(model.relocConfirmed ? "外设定位已生效：可切换其他 App 使用；远距离改点请保持飞行模式并彻底关闭 Wi‑Fi，锁屏不受影响，恢复网络会被系统拉回真实位置" : (model.relocNeedsRefresh ? "需要刷新定位服务：远距离改点先开飞行模式并彻底关闭 Wi‑Fi，再到 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开" : (model.relocRunning ? model.relocStatusText : "点「改到此处」启动本机外设定位（无需 Shadowrocket / 配对文件）")))
+                    HStack(spacing: 6) {
+                        Image(systemName: model.localLinkWarm ? "checkmark.circle.fill" : "circle.dashed")
+                            .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
+                        Text(model.localLinkWarm ? "本机通道已保持：断 Wi‑Fi 可用 5G 继续控制" : "请先连接 Shadowrocket（开启「包含路由 10.7.0.1/32」），再点「改到此处」")
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(model.relocConfirmed ? .sgTeal : (model.relocNeedsRefresh ? .sgWarn : .sgMuted))
-                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
@@ -1059,7 +1057,7 @@ struct AccountSheet: View {
                             if model.diagnosticsRunning {
                                 ProgressView().scaleEffect(0.7)
                             }
-                            Text(model.diagnosticsRunning ? "正在测试本机外设定位…" : "测试本机外设定位")
+                            Text(model.diagnosticsRunning ? "正在测试本机链路…" : "测试本机链路")
                         }
                     }
                     .buttonStyle(SGSecondaryButtonStyle())
