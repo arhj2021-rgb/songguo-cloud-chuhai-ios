@@ -168,11 +168,11 @@ struct LoginView: View {
                     VStack(alignment: .leading, spacing: 11) {
                         Text("本机定位已就绪")
                             .font(.system(size: 17, weight: .semibold))
-                        Text("松果 App 自带定位入口：选好城市点「改到此处」，App 会自动下发坐标并拉起小火箭定位通道，不用手填节点、规则或扫码。")
+                        Text("松果 App 自带定位入口：选好城市点「改到此处」，App 把坐标发给电脑端，电脑端通过 USB 自动把定位落到这台 iPhone，不用手填节点、规则或扫码。")
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
-                        Text("手机保持正常联网，可锁屏；首次或换城市后如果定位没刷新，重启手机一次即可。")
+                        Text("手机保持正常联网，可锁屏；改点时保持 USB 连接即可。")
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
@@ -749,7 +749,7 @@ struct DevicePickerSheet: View {
                 if let d = model.selectedDevice {
                     DeviceRowCard(device: d, selected: true)
                 } else {
-                    Text("本机定位由松果 App 统一入口控制：请返回主界面选点后点「改到此处」，App 会自动把小火箭切到定位分流通道；本机只显示并控制这一台 iPhone，不显示也不能控制账号下的其他 iPhone。")
+                    Text("本机定位由松果 App 统一入口控制：请返回主界面选点后点「改到此处」，App 会把坐标发给电脑端自动落位；本机只显示并控制这一台 iPhone，不显示也不能控制账号下的其他 iPhone。")
                         .font(.system(size: 13))
                         .foregroundColor(.sgMuted)
                         .lineSpacing(3)
@@ -889,7 +889,7 @@ struct AccountSheet: View {
         if !model.loggedIn { return "未登录松果账号（本机控制不受影响）" }
         if model.cloudSelfMatched { return "已与云端一对一匹配 · 在线" }
         if !model.cloudSyncError.isEmpty { return "未匹配云端：\(model.cloudSyncError)" }
-        if model.localMode { return "本机定位模式（App 自动拉起小火箭定位通道，云端仅同步收藏）" }
+        if model.localMode { return "本机定位模式（App 下发坐标，电脑端 USB 落位；云端仅同步收藏）" }
         return "正在匹配云端本机…"
     }
 
@@ -1034,7 +1034,7 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("本机定位由松果 App 作唯一入口：选城市点「改到此处」，App 自动把坐标下发到定位网关并拉起小火箭定位通道；不用手填节点或扫码。登录松果账号只用于同步收藏。")
+                Text("本机定位由松果 App 作唯一入口：选城市点「改到此处」，App 自动把坐标下发到定位网关，电脑端通过 USB 落位；不用小火箭，不用手填节点或扫码。登录松果账号只用于同步收藏。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
@@ -1043,7 +1043,7 @@ struct AccountSheet: View {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: model.relocConfirmed ? "checkmark.circle.fill" : "circle.dashed")
                             .foregroundColor(model.relocConfirmed ? .sgTeal : .sgMuted)
-                        Text(model.relocConfirmed ? "小火箭定位已生效：点「改到此处」后 App 已自动切到「配置」分流并保持 VPN 连接；首次或换城市后如地图不动，重启手机一次" : "点「改到此处」启动小火箭定位（App 会自动拉起小火箭，不需要手动扫配置）")
+                        Text(model.relocConfirmed ? "已下发电脑端：保持 USB 连接，几秒内 iPhone 定位会切到目标位置，打开地图确认即可" : "点「改到此处」把坐标发给电脑端（不需要小火箭，保持 USB 连接）")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(model.relocConfirmed ? .sgTeal : .sgMuted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1059,21 +1059,11 @@ struct AccountSheet: View {
                             if model.diagnosticsRunning {
                                 ProgressView().scaleEffect(0.7)
                             }
-                            Text(model.diagnosticsRunning ? "正在测试小火箭定位通道…" : "测试小火箭定位通道")
+                            Text(model.diagnosticsRunning ? "正在测试定位通道…" : "测试定位通道")
                         }
                     }
                     .buttonStyle(SGSecondaryButtonStyle())
                     .disabled(model.diagnosticsRunning)
-
-                    Button {
-                        model.installReloc2Setup()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "square.and.arrow.down.on.square")
-                            Text("一键安装/修复小火箭定位配置（首次用）")
-                        }
-                    }
-                    .buttonStyle(SGSecondaryButtonStyle())
 
                     if !model.localLog.isEmpty {
                         Text(model.localLog)
