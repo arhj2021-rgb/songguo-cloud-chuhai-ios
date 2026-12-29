@@ -73,9 +73,15 @@ final class EMProxyServer {
                 p.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
             }
             var probe = [UInt8](repeating: 0x5A, count: 32)
-            sendRet = probe.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+            sendRet = probe.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
+                guard let base = raw.baseAddress else { return -1 }
+                return Int32(send(fd, base, raw.count, 0))
+            }
             var buf = [UInt8](repeating: 0, count: 64)
-            recvRet = buf.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+            recvRet = buf.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) -> Int32 in
+                guard let base = raw.baseAddress else { return -1 }
+                return Int32(recv(fd, base, raw.count, 0))
+            }
             recvErr = errno
             close(fd)
         }
