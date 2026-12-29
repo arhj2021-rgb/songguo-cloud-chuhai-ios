@@ -102,11 +102,16 @@ final class LoopbackRelay: @unchecked Sendable {
             NSLog("SONGGUO_RELAY bind local %@ failed errno=%d", localIP, errno)
             return
         }
+        // 强制该连接走 lo0，避免绑了蜂窝/Wi-Fi 源地址后被路由到外网导致超时。
+        let ifIndex = if_nametoindex("lo0")
+        var boundIf = ifIndex
+        let boundRet = setsockopt(up, IPPROTO_IP, IP_BOUND_IF, &boundIf, socklen_t(MemoryLayout<UInt32>.size))
+        if boundRet != 0 { NSLog("SONGGUO_RELAY IP_BOUND_IF lo0 failed errno=%d idx=%u", errno, ifIndex) }
         var dst = sockaddr_in()
         dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         dst.sin_family = sa_family_t(AF_INET)
         dst.sin_port = targetPort.bigEndian
-        inet_pton(AF_INET, localIP, &dst.sin_addr)
+        inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr)
         let cr = withUnsafePointer(to: &dst) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(up, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
