@@ -159,12 +159,11 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
-        let relayPort = LoopbackRelay.shared.startIfNeeded()
-        return await withCheckedContinuation { cont in
+        await withCheckedContinuation { cont in
             let gate = ResumeGate()
             let connection = NWConnection(
-                host: NWEndpoint.Host("127.0.0.1"),
-                port: NWEndpoint.Port(rawValue: relayPort) ?? .any,
+                host: NWEndpoint.Host(host),
+                port: NWEndpoint.Port(rawValue: port) ?? .any,
                 using: .tcp
             )
             let finish: (Bool, String) -> Void = { ok, msg in
@@ -469,14 +468,14 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
-        // 连本机中继；中继用 127.0.0.1 作源连 10.7.0.1:49152，经小火箭 WG 规则进 EMProxy 互换后回到本机 remotepairingd。
-        let relayPort = LoopbackRelay.shared.startIfNeeded()
+        // 直连 10.7.0.1:49152；小火箭 WG 子网 IP 设为 127.0.0.1/32 后源地址为 127.0.0.1，
+// 经 WG→EMProxy 互换源目后回到 127.0.0.1:49152 的 remotepairingd。
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = relayPort.bigEndian
-        guard inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1 else {
-            throw LocalGPSError(step: "地址", message: "无效回环地址 127.0.0.1")
+        addr.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
+            throw LocalGPSError(step: "地址", message: "无效回环地址 \(host)")
         }
 
         var pairingHandle: OpaquePointer?
