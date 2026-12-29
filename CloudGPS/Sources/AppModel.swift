@@ -151,8 +151,8 @@ final class AppModel: ObservableObject {
     @Published var relocConfirmed: Bool = false
     @Published var relocNeedsRefresh: Bool = false
     @Published var relocStatusText: String = "未启动"
-    // 定位下发通道状态：App 下发坐标，电脑端定位桥通过 USB 落到 iPhone
-    @Published var reloc2ChannelText: String = "定位通道待命"
+    // 小火箭定位通道（Reloc2）状态：由 App 下发坐标并自动拉起小火箭
+    @Published var reloc2ChannelText: String = "小火箭定位通道待命"
 
     // iOS 端只与云端一对一匹配本机，不列出/不控制账号下的其他 iPhone。
     @Published var cloudSelfMatched: Bool = false
@@ -227,7 +227,7 @@ final class AppModel: ObservableObject {
     var selectedStatusText: String {
         guard let d = selectedDevice else { return "未选择设备" }
         if localMode {
-            if localSimulating { return "定位已下发" }
+            if localSimulating { return "定位已生效" }
             return "本机控制 · 待改定位"
         }
         if d.pending { return "等待生效…" }
@@ -251,40 +251,13 @@ final class AppModel: ObservableObject {
     }
 
     func syncRelocState() {
-        // 旧版内置虚拟外设引擎只保留代码不再启用；本机定位改由「电脑端定位桥」落位。
+        // 旧版内置虚拟外设引擎只保留代码不再启用；本机定位改由「小火箭定位通道」下发。
         relocRunning = localSimulating
         relocConfirmed = localSimulating
         relocNeedsRefresh = false
-        relocStatusText = localSimulating ? "已下发电脑端" : "定位通道待命"
+        relocStatusText = localSimulating ? "小火箭定位已下发" : "小火箭定位通道待命"
         localLinkWarm = localSimulating
-        reloc2ChannelText = localSimulating ? "已下发电脑端" : "定位通道待命"
-    }
-
-    /// 与云端网关对账：App 冷启动后如果云端已清除坐标，不再误显示「已生效」。
-    func syncRelocTargetFromServer() async {
-        do {
-            let p = try await Reloc2Controller.shared.query()
-            if let p = p {
-                if !localSimulating || localLat != p.lat || localLon != p.lon {
-                    localSimulating = true
-                    localLat = p.lat
-                    localLon = p.lon
-                    persistSimState()
-                }
-                relocConfirmed = true
-                reloc2ChannelText = "已下发电脑端"
-            } else if localSimulating {
-                localSimulating = false
-                localLat = nil
-                localLon = nil
-                relocConfirmed = false
-                clearPersistedSimState()
-                reloc2ChannelText = "定位通道待命"
-            }
-        } catch {
-            // 网络不稳定时保留当前界面状态，不误清目标
-        }
-        syncRelocState()
+        reloc2ChannelText = localSimulating ? "小火箭定位已生效（VPS 已保存坐标）" : "小火箭定位通道待命"
     }
 
     func detectLocalMode() {
@@ -304,7 +277,7 @@ final class AppModel: ObservableObject {
         devices = []
         targetEdited = false
         syncRelocState()
-        noticeMessage = "本机定位已就绪：选点后点「改到此处」，电脑端会自动把定位落到 iPhone"
+        noticeMessage = "本机定位已就绪：选点后点「改到此处」，小火箭会自动切换定位通道"
     }
 
     func runDiagnostics() async {
@@ -318,16 +291,17 @@ final class AppModel: ObservableObject {
             noticeMessage = ""
         } else {
             errorMessage = ""
-            noticeMessage = "定位通道检测完成"
+            noticeMessage = "小火箭定位通道检测完成"
         }
         diagnosticsRunning = false
         await syncCloudSelf(force: true)
     }
 
-    /// 兼容旧入口：现在不需要安装任何小火箭配置。
+    /// 首次安装/修复小火箭定位：一键导入节点配置 + 分流模块 + 切「配置」模式并连接。
     func installReloc2Setup() {
         errorMessage = ""
-        noticeMessage = "当前版本不需要配置小火箭：保持 USB 连接，点「改到此处」即可"
+        noticeMessage = "正在拉起小火箭导入定位配置，弹窗请点「允许 / 安装」…"
+        Reloc2Controller.shared.installSetup()
     }
 
     func startPolling() {
@@ -336,9 +310,6 @@ final class AppModel: ObservableObject {
             var tick = 0
             while !Task.isCancelled {
                 self?.syncRelocState()
-                if tick % 4 == 0 {
-                    await self?.syncRelocTargetFromServer()
-                }
                 if tick % 3 == 0 {
                     await self?.refresh(silent: true)
                 }
@@ -670,7 +641,7 @@ final class AppModel: ObservableObject {
         searchHits = []
         await applyLocation()
         if errorMessage.isEmpty {
-            noticeMessage = "随机飞到「\(city.name)」，已发给电脑端并自动锁定"
+            noticeMessage = "随机飞到「\(city.name)」，已生效并自动锁定"
         }
     }
 
@@ -707,10 +678,13 @@ final class AppModel: ObservableObject {
                 persistSimState()
                 relocConfirmed = true
                 relocNeedsRefresh = false
-                reloc2ChannelText = "已下发电脑端"
-                noticeMessage = "已把位置发给电脑端：\(title)（保持 USB 连接，几秒内生效）"
+                reloc2ChannelText = "小火箭定位已生效（VPS 已保存坐标）"
+                noticeMessage = "已把本机定位改到「\(title)」，正在自动切换小火箭定位通道…"
                 await syncCloudSelf(force: true)
-                // 不再拉起小火箭：电脑端定位桥通过 USB 的 DVT 通道直接落位
+                // 坐标已下发成功：自动把小火箭切到「配置」分流并保持连接
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                Reloc2Controller.shared.activateShadowrocket()
+                noticeMessage = "已把本机定位改到「\(title)」✓ 等 5 秒看地图/查找；首次或换城市后如果还不动，重启手机一次即可"
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -753,9 +727,9 @@ final class AppModel: ObservableObject {
                 clearPersistedSimState()
                 isLocked = false
                 relocConfirmed = false
-                reloc2ChannelText = "定位通道待命"
+                reloc2ChannelText = "小火箭定位通道待命"
                 syncRelocState()
-                noticeMessage = "已发送恢复真实定位到电脑端，几秒内切回真实位置"
+                noticeMessage = "已恢复真实定位；等 5 秒看地图，若还停在旧位置重启手机一次即可"
                 await syncCloudSelf(force: true)
             } catch {
                 errorMessage = error.localizedDescription
