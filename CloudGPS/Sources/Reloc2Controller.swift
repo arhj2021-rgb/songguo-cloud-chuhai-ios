@@ -79,9 +79,9 @@ final class Reloc2Controller {
             UIApplication.shared.endBackgroundTask(taskId)
         }
         Task { @MainActor in
-            self.open("shadowrocket://route/config")
+            self.open("shadowrocket://route/config?autoclose=true")
             try? await Task.sleep(nanoseconds: 1_200_000_000)
-            self.open("shadowrocket://connect")
+            self.open("shadowrocket://connect?autoclose=true")
             try? await Task.sleep(nanoseconds: 500_000_000)
             UIApplication.shared.endBackgroundTask(taskId)
         }
