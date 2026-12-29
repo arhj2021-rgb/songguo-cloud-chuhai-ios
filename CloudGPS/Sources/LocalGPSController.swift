@@ -5,7 +5,7 @@ import IDevice
 import Network
 import Security
 
-/// 本机自签控制端：通过 App 内置 EMProxy 回环服务 + Shadowrocket「包含路由 10.7.0.1/32」
+/// 本机自签控制端：通过 App 内置 sing-box VPN 隧道（loopback_address: 10.7.0.1）
 /// 连接 iOS 本机的 remotepairingd（10.7.0.1:49152），挂载 DDI 后走 DVT LocationSimulation
 /// 直接修改整机定位；同一条 VPN 还能同时代理翻墙流量。
 final class LocalGPSController: @unchecked Sendable {
@@ -25,7 +25,7 @@ final class LocalGPSController: @unchecked Sendable {
         static let send: TimeInterval = 15
     }
 
-    private var host = "10.7.0.1"
+    private let host = "10.7.0.1"
     private let port: UInt16 = 49152
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
@@ -153,51 +153,16 @@ final class LocalGPSController: @unchecked Sendable {
 
     // MARK: - TCP probe
 
-    /// 依次探测可用的本机入口：127.0.0.1、10.7.0.1、当前活动网卡 IPv4。
-    /// 只要任意一个能完成 TCP 握手，就把后续 RPPairing 隧道切到该地址。
+    /// 只测试到 10.7.0.1:49152 的 TCP 是否连通；remotepairingd 不是 HTTP 服务，连接成功即说明回环生效。
     func probeLoopback(timeout: TimeInterval = 4) async -> (Bool, String) {
-        var candidates: [String] = [host]
-        for h in ["127.0.0.1", "10.7.0.1"] + Self.activeIPv4Addresses() where !candidates.contains(h) {
-            candidates.append(h)
-        }
-        var failures: [String] = []
-        for candidate in candidates {
-            let (ok, msg) = await probeHost(candidate, timeout: timeout)
-            if ok {
-                host = candidate
-                NSLog("SONGGUO_PROBE OK selected=\(candidate):\(port)")
-                return (true, msg)
-            }
-            failures.append(msg)
-        }
-        NSLog("SONGGUO_PROBE all failed count=\(failures.count)")
-        return (false, failures.joined(separator: "\n"))
+        await probeLoopbackDirect(timeout: timeout)
     }
 
-    /// 当前 UP 状态的非回环 IPv4 地址（蜂窝 pdp_ip、Wi‑Fi en0 等）。
-    private static func activeIPv4Addresses() -> [String] {
-        var result: [String] = []
-        var ifap: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifap) == 0, let first = ifap else { return result }
-        defer { freeifaddrs(ifap) }
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let cur = ptr {
-            ptr = cur.pointee.ifa_next
-            let flags = Int32(cur.pointee.ifa_flags)
-            guard (flags & IFF_UP) != 0, let addr = cur.pointee.ifa_addr, Int32(addr.pointee.sa_family) == AF_INET else { continue }
-            let ip = numericAddress(addr)
-            if ip.hasPrefix("127.") || ip.hasPrefix("169.254.") || ip == "0.0.0.0" || result.contains(ip) { continue }
-            result.append(ip)
-        }
-        return result
-    }
-
-    private func probeHost(_ candidate: String, timeout: TimeInterval) async -> (Bool, String) {
-        let port = self.port
-        return await withCheckedContinuation { cont in
+    private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
+        await withCheckedContinuation { cont in
             let gate = ResumeGate()
             let connection = NWConnection(
-                host: NWEndpoint.Host(candidate),
+                host: NWEndpoint.Host(host),
                 port: NWEndpoint.Port(rawValue: port) ?? .any,
                 using: .tcp
             )
@@ -209,21 +174,21 @@ final class LocalGPSController: @unchecked Sendable {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    NSLog("SONGGUO_NW ready \(candidate):\(port)")
-                    finish(true, "回环隧道已连通 \(candidate):\(port)")
+                    NSLog("SONGGUO_NW ready \(self.host):\(self.port)")
+                    finish(true, "回环隧道已连通 \(self.host):\(self.port)")
                 case .failed(let error):
-                    NSLog("SONGGUO_NW failed host=\(candidate) err=\(String(describing: error))")
-                    finish(false, "连接 \(candidate):\(port) 失败：\(error.localizedDescription)")
+                    NSLog("SONGGUO_NW failed err=\(String(describing: error))")
+                    finish(false, "连接 \(self.host):\(self.port) 失败：\(error.localizedDescription)")
                 case .waiting(let error):
                     // TUN 建立/本地网络授权期间会短暂 waiting，继续等到超时，不能当场判死。
-                    NSLog("SONGGUO_NW waiting host=\(candidate) err=\(String(describing: error))")
+                    NSLog("SONGGUO_NW waiting err=\(String(describing: error))")
                 default:
                     break
                 }
             }
             connection.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + timeout) {
-                finish(false, "连接 \(candidate):\(port) 超时")
+                finish(false, "连接 \(self.host):\(self.port) 超时（请确认松果内置 VPN 隧道已连接）")
             }
         }
     }
@@ -351,6 +316,13 @@ final class LocalGPSController: @unchecked Sendable {
     /// 已保持长连接时不再新建 TCP 探测，避免断 Wi‑Fi 后被 iOS 拒绝新连接而误报。
     func diagnose() async -> String {
         var lines: [String] = []
+        do {
+            try await SongguoTunnelManager.shared.ensureRunning()
+            lines.append("✅ 内置 VPN 隧道已连接")
+        } catch {
+            lines.append("❌ \(error.localizedDescription)")
+            return lines.joined(separator: "\n")
+        }
         if hasOpenLink {
             lines.append("✅ 复用已保持的本机通道（未重新建链）")
             do {
@@ -371,14 +343,14 @@ final class LocalGPSController: @unchecked Sendable {
                     return lines.joined(separator: "\n")
                 }
                 lines.append("❌ 本机通道已断开：\(error.localizedDescription)")
-                lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
+                lines.append("ℹ️ 请确认松果内置 VPN 隧道已连接")
                 return lines.joined(separator: "\n")
             }
         }
         let (ok, msg) = await probeLoopback()
         lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
         guard ok else {
-            lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
+            lines.append("ℹ️ 请确认松果内置 VPN 隧道已连接")
             return lines.joined(separator: "\n")
         }
         do {
@@ -428,6 +400,7 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private func setLocationFlow(latitude: Double, longitude: Double) async throws {
+        try await SongguoTunnelManager.shared.ensureRunning()
         _ = try await ensureLoopbackLink()
         let mounted = try await isDDIMounted()
         if !mounted {
@@ -460,6 +433,7 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private func restoreRealLocationFlow() async throws {
+        try await SongguoTunnelManager.shared.ensureRunning()
         _ = try await ensureLoopbackLink()
         let mounted = try await isDDIMounted()
         if !mounted {
@@ -487,7 +461,7 @@ final class LocalGPSController: @unchecked Sendable {
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
-                message: "连接本机 49152 失败：\(msg)。请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
+                message: "连接 \(host):\(port) 失败：\(msg)。请确认松果内置 VPN 隧道已连接")
         }
         try await openTunnelIfNeeded(pairing: pairing)
         return pairing
@@ -503,7 +477,7 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
-        // 直接连 10.7.0.1:49152，由 App 内置 EMProxy + Shadowrocket「包含路由 10.7.0.1/32」把连接回环到本机 49152。
+        // 直接连 10.7.0.1:49152，由松果内置 sing-box VPN 隧道的 loopback_address 把连接回环到本机 49152。
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)

@@ -18,6 +18,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Checkout sing-box v1.14.11
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          ref: v1.14.11
+          submodules: recursive
+          fetch-depth: 1
+          path: singbox-src
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.12
+          cache: false
+
+      - name: Patch Go for iOS
+        working-directory: singbox-src
+        run: bash .github/patch_go_for_ios.sh
+
+      - name: Build Libbox (ios/arm64)
+        working-directory: singbox-src
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          git tag v1.14.11 -f
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target apple -platform ios/arm64
+          test -d Libbox.xcframework
+          rm -rf ../CloudGPS/Tunnel/Libbox.xcframework
+          cp -R Libbox.xcframework ../CloudGPS/Tunnel/Libbox.xcframework
+
       - name: Download IDevice SDK
         run: |
           set -euo pipefail
