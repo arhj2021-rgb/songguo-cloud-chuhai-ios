@@ -468,13 +468,15 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
-        // 直接连 10.7.0.1:49152，由 App 内置 EMProxy + Shadowrocket「包含路由 10.7.0.1/32」把连接回环到本机 49152。
+        // remotepairingd 会把来源 127.0.0.1 的连接 RST；RPPairing 客户端先连本机中继，
+        // 中继改用手机当前蜂窝/Wi‑Fi 网卡 IP 做源地址回连 127.0.0.1:49152，不需要小火箭/电脑。
+        let relayPort = LoopbackRelay.shared.startIfNeeded()
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
-            throw LocalGPSError(step: "地址", message: "无效回环地址 \(host)")
+        addr.sin_port = relayPort.bigEndian
+        guard inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1 else {
+            throw LocalGPSError(step: "地址", message: "无效回环地址 127.0.0.1")
         }
 
         var pairingHandle: OpaquePointer?
