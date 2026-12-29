@@ -172,7 +172,7 @@ struct LoginView: View {
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
-                        Text("点「改到此处」会自动开启松果内置 VPN 隧道（sing-box 回环）；之后纯 5G、关 Wi‑Fi、松果 App 被划掉重开后都能继续改定位。")
+                        Text("先在 Shadowrocket 设置里开启「包含路由 10.7.0.1/32」并连接（保持状态栏 VPN 图标）；之后纯 5G、关 Wi‑Fi、松果 App 被划掉重开后都能继续改定位。")
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
@@ -233,7 +233,7 @@ struct LoginView: View {
                 }
                 .sgCard()
 
-                Text("本应用为自用辅助端，不商用；登录松果账号即可独立使用，内置 VPN 隧道自动处理回环与代理")
+                Text("本应用为自用辅助端，不商用；保持 Shadowrocket 连接并登录松果账号即可独立使用")
                     .font(.system(size: 11.5))
                     .foregroundColor(.sgMuted)
                     .multilineTextAlignment(.center)
@@ -1033,7 +1033,7 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 App 内置 sing-box VPN 隧道（loopback_address: 10.7.0.1）直接修改，纯 5G 可用，无需电脑常驻或另开其他 VPN。")
+                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 App 内置回环服务 + Shadowrocket「包含路由 10.7.0.1/32」直接修改，纯 5G 可用。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
@@ -1042,7 +1042,7 @@ struct AccountSheet: View {
                     HStack(spacing: 6) {
                         Image(systemName: model.localLinkWarm ? "checkmark.circle.fill" : "circle.dashed")
                             .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
-                        Text(model.localLinkWarm ? "本机通道已保持：断 Wi‑Fi 可用 5G 继续控制" : "点「改到此处」会自动开启松果内置 VPN 隧道")
+                        Text(model.localLinkWarm ? "本机通道已保持：断 Wi‑Fi 可用 5G 继续控制" : "请先连接 Shadowrocket（开启「包含路由 10.7.0.1/32」），再点「改到此处」")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
                     }
