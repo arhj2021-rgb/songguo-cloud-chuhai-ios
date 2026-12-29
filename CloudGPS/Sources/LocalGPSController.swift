@@ -154,16 +154,17 @@ final class LocalGPSController: @unchecked Sendable {
     // MARK: - TCP probe
 
     /// 只测试到 10.7.0.1:49152 的 TCP 是否连通；remotepairingd 不是 HTTP 服务，连接成功即说明回环生效。
-    func probeLoopback(timeout: TimeInterval = 4) async -> (Bool, String) {
+    func probeLoopback(timeout: TimeInterval = 12) async -> (Bool, String) {
         await probeLoopbackDirect(timeout: timeout)
     }
 
     private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
-        await withCheckedContinuation { cont in
+        let relayPort = LoopbackRelay.shared.startIfNeeded()
+        return await withCheckedContinuation { cont in
             let gate = ResumeGate()
             let connection = NWConnection(
-                host: NWEndpoint.Host(host),
-                port: NWEndpoint.Port(rawValue: port) ?? .any,
+                host: NWEndpoint.Host("127.0.0.1"),
+                port: NWEndpoint.Port(rawValue: relayPort) ?? .any,
                 using: .tcp
             )
             let finish: (Bool, String) -> Void = { ok, msg in
