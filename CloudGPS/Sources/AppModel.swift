@@ -37,8 +37,15 @@ final class AppModel: ObservableObject {
     private static let simNameKey = "cg_local_sim_name_v1"
     private static let simLockedKey = "cg_local_sim_locked_v1"
 
+    private var lastHeartbeatAt: Date?
+    private let keepAlive = BackgroundKeepAlive()
+
     init() {
         EMProxyServer.shared.startIfNeeded()
+        // 本机控制模式需要在切到 Shadowrocket 时保持进程存活：EMProxy 跑在 App 内，进程一挂 51820 就断。
+        keepAlive.showsBackgroundIndicator = true
+        keepAlive.prepareForSession()
+        keepAlive.activateLocationSubscription(forceRestart: true)
         localPlaces = AppModel.loadLocalPlaces()
         restorePersistedSimState()
     }
@@ -153,7 +160,6 @@ final class AppModel: ObservableObject {
     @Published var cloudSelfLastSync: Date?
     @Published var cloudSyncError: String = ""
 
-    private var lastHeartbeatAt: Date?
     private var lastPairingRestoreAttempt: Date?
     private var targetEdited: Bool = false
     private var pollTask: Task<Void, Never>?

@@ -1,4 +1,6 @@
 import Foundation
+import Darwin
+import UIKit
 
 private let songguoEMLogCallback: @convention(c) (Int32, UnsafePointer<CChar>?) -> Bool = { level, message in
     let text = message.map { String(cString: $0) } ?? ""
@@ -28,6 +30,89 @@ final class EMProxyServer {
         lastReturnCode = code
         running = (code == 0)
         NSLog("SONGGUO_EMP start %@ ret=%d running=%d", bindAddress, code, running ? 1 : 0)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.probeSockets()
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                self?.probeSockets()
+            }
+        }
+    }
+
+    /// 临时自检：确认 EMProxy 是否真的绑住 UDP 127.0.0.1:51820、garbage 包是否被 ICMP 拒绝，
+    /// 以及 App 直连 127.0.0.1:49152 是否被拒。结果只写 NSLog，不改变业务逻辑。
+    func probeSockets() {
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(51820).bigEndian
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+
+        // 1) 尝试自己 bind 同一端口：EADDRINUSE(48) 说明 EMProxy 线程确实占着端口。
+        let bfd = socket(AF_INET, SOCK_DGRAM, 0)
+        var bindRet: Int32 = -99
+        var bindErr: Int32 = 0
+        if bfd >= 0 {
+            bindRet = withUnsafePointer(to: &addr) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(bfd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            bindErr = errno
+            close(bfd)
+        }
+
+        // 2) 已连接 UDP 发垃圾包：能收到 ICMP port unreachable => recv=-1 errno=61；有监听则超时 errno=35。
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        var sendRet: Int32 = -99
+        var recvRet: Int32 = -99
+        var recvErr: Int32 = 0
+        if fd >= 0 {
+            var tv = timeval(tv_sec: 0, tv_usec: 250_000)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            _ = withUnsafePointer(to: &addr) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            var probe = [UInt8](repeating: 0x5A, count: 32)
+            sendRet = probe.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+            var buf = [UInt8](repeating: 0, count: 64)
+            recvRet = buf.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+            recvErr = errno
+            close(fd)
+        }
+
+        // 3) 直接 TCP 连 127.0.0.1:49152（非阻塞 + 300ms 等待）
+        let tfd = socket(AF_INET, SOCK_STREAM, 0)
+        var tcpRet: Int32 = -99
+        var tcpErr: Int32 = 0
+        var tcpSoErr: Int32 = 0
+        if tfd >= 0 {
+            var taddr = sockaddr_in()
+            taddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            taddr.sin_family = sa_family_t(AF_INET)
+            taddr.sin_port = in_port_t(49152).bigEndian
+            inet_pton(AF_INET, "127.0.0.1", &taddr.sin_addr)
+            let flags = fcntl(tfd, F_GETFL, 0)
+            _ = fcntl(tfd, F_SETFL, flags | O_NONBLOCK)
+            tcpRet = withUnsafePointer(to: &taddr) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(tfd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            tcpErr = errno
+            if tcpRet != 0 && tcpErr == EINPROGRESS {
+                usleep(150_000)
+                var len = socklen_t(MemoryLayout<Int32>.size)
+                getsockopt(tfd, SOL_SOCKET, SO_ERROR, &tcpSoErr, &len)
+                var peer = sockaddr_in()
+                var plen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let pr = withUnsafeMutablePointer(to: &peer) { p in
+                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(tfd, $0, &plen) }
+                }
+                if pr != 0 && tcpSoErr == 0 { tcpSoErr = -2 }
+            }
+            close(tfd)
+        }
+
+        NSLog("SONGGUO_EMP_DIAG bind=%d bindErrno=%d send=%d recv=%d recvErrno=%d tcp49152=%d tcpErrno=%d tcpSoErr=%d",
+              bindRet, bindErr, sendRet, recvRet, recvErr, tcpRet, tcpErr, tcpSoErr)
     }
 
     func stop() {
