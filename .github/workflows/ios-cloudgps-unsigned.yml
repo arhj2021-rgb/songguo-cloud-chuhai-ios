@@ -40,6 +40,15 @@ jobs:
           curl -L --retry 3 -o ffi/src/tunnel_provider.rs \
             https://raw.githubusercontent.com/FrizzleM/idevice/sideinstaller/ffi/src/tunnel_provider.rs
           grep -q tunnel_create_rppairing_multihost ffi/src/tunnel_provider.rs
+          # iOS has no usable cdylib; build only the static library.
+          python3 - <<'PY'
+          import re
+          p = 'ffi/Cargo.toml'
+          s = open(p).read()
+          s2 = re.sub(r'crate-type\s*=\s*\[[^\]]*\]', 'crate-type = ["staticlib"]', s)
+          assert s2 != s, 'crate-type not patched'
+          open(p, 'w').write(s2)
+          PY
           cd ffi
           cargo build --release --target aarch64-apple-ios --features full
           test -f ../target/aarch64-apple-ios/release/libidevice_ffi.a
