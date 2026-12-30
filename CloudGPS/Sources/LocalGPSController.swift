@@ -25,8 +25,8 @@ final class LocalGPSController: @unchecked Sendable {
         static let send: TimeInterval = 15
     }
 
-    private let host = "10.7.0.1"
-    private let port: UInt16 = 49152
+    private let host = "127.0.0.1"
+    private let port: UInt16 = LocalRelay.listenPort
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
     
@@ -155,7 +155,8 @@ final class LocalGPSController: @unchecked Sendable {
 
     /// 只测试到 10.7.0.1:49152 的 TCP 是否连通；remotepairingd 不是 HTTP 服务，连接成功即说明回环生效。
     func probeLoopback(timeout: TimeInterval = 12) async -> (Bool, String) {
-        await probeLoopbackDirect(timeout: timeout)
+        _ = LocalRelay.shared.ensureStarted()
+        return await probeKaringSocks5(proxyPort: 1082, timeout: min(timeout, 6))
     }
 
     private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
@@ -305,7 +306,7 @@ final class LocalGPSController: @unchecked Sendable {
                     var junk = [UInt8](repeating: 0, count: extra)
                     _ = recv(fd, &junk, extra, MSG_WAITALL)
                 }
-                cont.resume(returning: (true, "Karing 本地代理 \(proxyPort) 已连通 10.7.0.1:49152"))
+                cont.resume(returning: (true, "小火箭代理共享 \(proxyPort) 已连通 \(self.host):\(self.port)"))
             }
         }
     }
@@ -452,7 +453,7 @@ final class LocalGPSController: @unchecked Sendable {
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
-                message: "连接 \(host):\(port) 失败：\(msg)。请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
+                message: "本机中继 \(host):\(port) 失败：\(msg)。请确认 Shadowrocket 已连接并打开「代理共享 127.0.0.1:1082」，WG 子网 IP 为 127.0.0.1/32")
         }
         try await openTunnelIfNeeded(pairing: pairing)
         return pairing

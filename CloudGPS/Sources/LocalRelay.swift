@@ -30,9 +30,10 @@ final class LocalRelay {
         lock.unlock()
     }
 
-    private let proxyPorts: [UInt16] = [3065, 3066, 3067]
+    private let proxyPorts: [UInt16] = [1082]
     private let targetHost = "10.7.0.1"
     private let targetPort: UInt16 = 49152
+    static let listenPort: UInt16 = 49777
 
     private init() {}
 
@@ -50,7 +51,7 @@ final class LocalRelay {
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
+        addr.sin_port = Self.listenPort.bigEndian
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")
 
         let bindResult = withUnsafePointer(to: &addr) { ptr in
