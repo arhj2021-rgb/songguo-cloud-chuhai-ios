@@ -25,8 +25,8 @@ final class LocalGPSController: @unchecked Sendable {
         static let send: TimeInterval = 15
     }
 
-    private let host = "127.0.0.1"
-    private let port: UInt16 = LocalRelay.listenPort
+    private let host = "10.7.0.1"
+    private let port: UInt16 = 49152
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
     
@@ -155,8 +155,7 @@ final class LocalGPSController: @unchecked Sendable {
 
     /// 只测试到 10.7.0.1:49152 的 TCP 是否连通；remotepairingd 不是 HTTP 服务，连接成功即说明回环生效。
     func probeLoopback(timeout: TimeInterval = 12) async -> (Bool, String) {
-        _ = LocalRelay.shared.ensureStarted()
-        return await probeKaringSocks5(proxyPort: 1082, timeout: min(timeout, 6))
+        await probeLoopbackDirect(timeout: timeout)
     }
 
     private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
