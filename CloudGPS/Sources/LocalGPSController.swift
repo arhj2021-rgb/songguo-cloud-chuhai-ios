@@ -25,7 +25,7 @@ final class LocalGPSController: @unchecked Sendable {
         static let send: TimeInterval = 15
     }
 
-    private let host = "10.7.0.1"
+    private let host = "10.9.0.254"
     private let port: UInt16 = 49152
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
@@ -269,7 +269,7 @@ final class LocalGPSController: @unchecked Sendable {
                 }
                 var req: [UInt8] = [0x05, 0x01, 0x00, 0x01]
                 var ip = in_addr()
-                guard inet_pton(AF_INET, "10.7.0.1", &ip) == 1 else {
+                guard inet_pton(AF_INET, "10.9.0.254", &ip) == 1 else {
                     cont.resume(returning: (false, "目标地址无效"))
                     return
                 }
