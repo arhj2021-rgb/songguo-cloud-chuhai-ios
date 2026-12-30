@@ -5,7 +5,7 @@ import IDevice
 import Network
 import Security
 
-/// 本机自签控制端：通过 App 内置 sing-box VPN 隧道（loopback_address: 10.7.0.1）
+/// 本机自签控制端：通过 App 内置 EMProxy 回环服务 + Shadowrocket「包含路由 10.7.0.1/32」
 /// 连接 iOS 本机的 remotepairingd（10.7.0.1:49152），挂载 DDI 后走 DVT LocationSimulation
 /// 直接修改整机定位；同一条 VPN 还能同时代理翻墙流量。
 final class LocalGPSController: @unchecked Sendable {
@@ -188,7 +188,7 @@ final class LocalGPSController: @unchecked Sendable {
             }
             connection.start(queue: self.queue)
             self.queue.asyncAfter(deadline: .now() + timeout) {
-                finish(false, "连接 \(self.host):\(self.port) 超时（请确认松果内置 VPN 隧道已连接）")
+                finish(false, "连接 \(self.host):\(self.port) 超时（请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」）")
             }
         }
     }
@@ -316,13 +316,6 @@ final class LocalGPSController: @unchecked Sendable {
     /// 已保持长连接时不再新建 TCP 探测，避免断 Wi‑Fi 后被 iOS 拒绝新连接而误报。
     func diagnose() async -> String {
         var lines: [String] = []
-        do {
-            try await SongguoTunnelManager.shared.ensureRunning()
-            lines.append("✅ 内置 VPN 隧道已连接")
-        } catch {
-            lines.append("❌ \(error.localizedDescription)")
-            return lines.joined(separator: "\n")
-        }
         if hasOpenLink {
             lines.append("✅ 复用已保持的本机通道（未重新建链）")
             do {
@@ -343,14 +336,14 @@ final class LocalGPSController: @unchecked Sendable {
                     return lines.joined(separator: "\n")
                 }
                 lines.append("❌ 本机通道已断开：\(error.localizedDescription)")
-                lines.append("ℹ️ 请确认松果内置 VPN 隧道已连接")
+                lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
                 return lines.joined(separator: "\n")
             }
         }
         let (ok, msg) = await probeLoopback()
         lines.append(ok ? "✅ \(msg)" : "❌ \(msg)")
         guard ok else {
-            lines.append("ℹ️ 请确认松果内置 VPN 隧道已连接")
+            lines.append("ℹ️ 请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
             return lines.joined(separator: "\n")
         }
         do {
@@ -400,7 +393,6 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private func setLocationFlow(latitude: Double, longitude: Double) async throws {
-        try await SongguoTunnelManager.shared.ensureRunning()
         _ = try await ensureLoopbackLink()
         let mounted = try await isDDIMounted()
         if !mounted {
@@ -433,7 +425,6 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private func restoreRealLocationFlow() async throws {
-        try await SongguoTunnelManager.shared.ensureRunning()
         _ = try await ensureLoopbackLink()
         let mounted = try await isDDIMounted()
         if !mounted {
@@ -461,7 +452,7 @@ final class LocalGPSController: @unchecked Sendable {
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
-                message: "连接 \(host):\(port) 失败：\(msg)。请确认松果内置 VPN 隧道已连接")
+                message: "连接 \(host):\(port) 失败：\(msg)。请确认 Shadowrocket 已连接并开启「包含路由 10.7.0.1/32」")
         }
         try await openTunnelIfNeeded(pairing: pairing)
         return pairing
@@ -477,7 +468,8 @@ final class LocalGPSController: @unchecked Sendable {
     private func openTunnelLocked(_ pairing: Data) throws {
         closeLocked()
 
-        // 直接连 10.7.0.1:49152，由松果内置 sing-box VPN 隧道的 loopback_address 把连接回环到本机 49152。
+        // 直连 10.7.0.1:49152；小火箭 WG 子网 IP 设为 127.0.0.1/32 后源地址为 127.0.0.1，
+// 经 WG→EMProxy 互换源目后回到 127.0.0.1:49152 的 remotepairingd。
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
