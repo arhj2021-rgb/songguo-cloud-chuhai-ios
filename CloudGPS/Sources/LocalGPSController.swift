@@ -270,7 +270,7 @@ final class LocalGPSController: @unchecked Sendable {
                 }
                 var req: [UInt8] = [0x05, 0x01, 0x00, 0x01]
                 var ip = in_addr()
-                guard inet_pton(AF_INET, "127.0.0.1", &ip) == 1 else {
+                guard inet_pton(AF_INET, "10.7.0.1", &ip) == 1 else {
                     cont.resume(returning: (false, "目标地址无效"))
                     return
                 }
@@ -306,7 +306,7 @@ final class LocalGPSController: @unchecked Sendable {
                     var junk = [UInt8](repeating: 0, count: extra)
                     _ = recv(fd, &junk, extra, MSG_WAITALL)
                 }
-                cont.resume(returning: (true, "小火箭代理共享 \(proxyPort) 已连通 127.0.0.1:49152"))
+                cont.resume(returning: (true, "小火箭代理共享 \(proxyPort) 已连通 \(self.host):\(self.port)"))
             }
         }
     }
