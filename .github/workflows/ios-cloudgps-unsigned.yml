@@ -48,6 +48,11 @@ jobs:
           s2 = re.sub(r'crate-type\s*=\s*\[[^\]]*\]', 'crate-type = ["staticlib"]', s)
           assert s2 != s, 'crate-type not patched'
           open(p, 'w').write(s2)
+          q = 'idevice/src/remote_pairing/mod.rs'
+          t = open(q).read()
+          t2 = t.replace('const WIRE_PROTOCOL_VERSION: u8 = 19;', 'const WIRE_PROTOCOL_VERSION: u8 = 26;')
+          assert t2 != t, 'wire version not patched'
+          open(q, 'w').write(t2)
           PY
           cd ffi
           cargo build --release --target aarch64-apple-ios --features full
