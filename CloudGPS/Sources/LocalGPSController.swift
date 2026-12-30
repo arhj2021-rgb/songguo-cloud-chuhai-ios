@@ -25,7 +25,7 @@ final class LocalGPSController: @unchecked Sendable {
         static let send: TimeInterval = 15
     }
 
-    private let host = "10.9.0.254"
+    private let host = "10.7.0.1"
     private let port: UInt16 = 49152
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)

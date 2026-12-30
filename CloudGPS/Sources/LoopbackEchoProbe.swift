@@ -40,8 +40,8 @@ final class LoopbackEchoProbe {
 
         queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self else { return }
-            NSLog("SONGGUO_ECHO dialing 10.9.0.254:\(self.port)")
-            let c = NWConnection(host: "10.9.0.254", port: nwPort, using: .tcp)
+            NSLog("SONGGUO_ECHO dialing 10.7.0.1:\(self.port)")
+            let c = NWConnection(host: "10.7.0.1", port: nwPort, using: .tcp)
             self.dial = c
             c.stateUpdateHandler = { st in
                 NSLog("SONGGUO_ECHO dial state=\(String(describing: st))")
