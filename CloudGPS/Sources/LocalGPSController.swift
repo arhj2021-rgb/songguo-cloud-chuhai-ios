@@ -18,7 +18,7 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private enum Timeout {
-        static let tunnel: TimeInterval = 30
+        static let tunnel: TimeInterval = 45
         static let query: TimeInterval = 30
         static let mount: TimeInterval = 180
         static let location: TimeInterval = 20

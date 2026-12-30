@@ -33,16 +33,13 @@ jobs:
           set -euo pipefail
           rustup target add aarch64-apple-ios
           rm -rf /tmp/idevice-fork
-          git clone --depth 1 -b sideinstaller https://github.com/FrizzleM/idevice.git /tmp/idevice-fork
+          git clone --depth 1 --branch v0.1.68 https://github.com/jkcoxson/idevice.git /tmp/idevice-fork
           cd /tmp/idevice-fork
-          python3 - <<'PY'
-          import re
-          p = 'ffi/Cargo.toml'
-          s = open(p).read()
-          s2 = re.sub(r'crate-type\s*=\s*\[[^\]]*\]', 'crate-type = ["staticlib", "rlib"]', s)
-          assert s2 != s, 'crate-type not patched'
-          open(p, 'w').write(s2)
-          PY
+          # Keep the exact v0.1.68 API (cryptexd etc.) and backport only the
+          # SideInstaller iOS 27 multihost RPPairing tunnel implementation.
+          curl -L --retry 3 -o ffi/src/tunnel_provider.rs \
+            https://raw.githubusercontent.com/FrizzleM/idevice/sideinstaller/ffi/src/tunnel_provider.rs
+          grep -q tunnel_create_rppairing_multihost ffi/src/tunnel_provider.rs
           cd ffi
           cargo build --release --target aarch64-apple-ios --features full
           test -f ../target/aarch64-apple-ios/release/libidevice_ffi.a
