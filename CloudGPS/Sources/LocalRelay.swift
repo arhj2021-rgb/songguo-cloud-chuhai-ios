@@ -23,7 +23,7 @@ final class LocalRelay {
     }
 
     private func mark(_ event: String) {
-        NSLog("[SongguoRelay] %{public}@", event)
+        NSLog("[SongguoRelay] \(event)")
         lock.lock()
         events.append(event)
         if events.count > 30 { events.removeFirst(events.count - 30) }
@@ -247,10 +247,16 @@ final class LocalRelay {
                 if n > 0 {
                     if i == 0 {
                         clientBytes += n
-                        if !loggedC2U { loggedC2U = true; mark("C→U\(n)") }
+                        if !loggedC2U {
+                            loggedC2U = true
+                            mark("C→U\(n)[\(buffer.prefix(6).map { String(format: "%02x", $0) }.joined())]")
+                        }
                     } else {
                         upstreamBytes += n
-                        if !loggedU2C { loggedU2C = true; mark("U→C\(n)") }
+                        if !loggedU2C {
+                            loggedU2C = true
+                            mark("U→C\(n)[\(buffer.prefix(6).map { String(format: "%02x", $0) }.joined())]")
+                        }
                     }
                     var sent = 0
                     while sent < n {
