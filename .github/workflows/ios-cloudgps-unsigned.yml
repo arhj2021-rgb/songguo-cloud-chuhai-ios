@@ -28,6 +28,28 @@ jobs:
           unzip -q /tmp/idevice.zip 'swift/IDevice.xcframework/*' -d /tmp/idevice_x
           cp -R /tmp/idevice_x/swift/IDevice.xcframework CloudGPS/Frameworks/IDevice.xcframework
 
+      - name: Build patched IDevice multihost tunnel (iOS 27)
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-ios
+          rm -rf /tmp/idevice-fork
+          git clone --depth 1 -b sideinstaller https://github.com/FrizzleM/idevice.git /tmp/idevice-fork
+          cd /tmp/idevice-fork
+          python3 - <<'PY'
+          import re
+          p = 'ffi/Cargo.toml'
+          s = open(p).read()
+          s2 = re.sub(r'crate-type\s*=\s*\[[^\]]*\]', 'crate-type = ["staticlib", "rlib"]', s)
+          assert s2 != s, 'crate-type not patched'
+          open(p, 'w').write(s2)
+          PY
+          cd ffi
+          cargo build --release --target aarch64-apple-ios --features full
+          test -f ../target/aarch64-apple-ios/release/libidevice_ffi.a
+          cp ../target/aarch64-apple-ios/release/libidevice_ffi.a "$GITHUB_WORKSPACE/CloudGPS/Frameworks/IDevice.xcframework/ios-arm64/libidevice_ffi.a"
+          cp idevice.h "$GITHUB_WORKSPACE/CloudGPS/Frameworks/IDevice.xcframework/ios-arm64/Headers/idevice.h"
+          grep -q tunnel_create_rppairing_multihost "$GITHUB_WORKSPACE/CloudGPS/Frameworks/IDevice.xcframework/ios-arm64/Headers/idevice.h"
+
       - name: Download EMProxy XCFramework
         run: |
           set -euo pipefail

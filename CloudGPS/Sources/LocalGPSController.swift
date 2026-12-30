@@ -521,21 +521,67 @@ final class LocalGPSController: @unchecked Sendable {
 
         var newAdapter: OpaquePointer?
         var newHandshake: OpaquePointer?
-        let err = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                tunnel_create_rppairing(
-                    $0, socklen_t(MemoryLayout<sockaddr_in>.size), hostname, pairingHandle,
-                    nil, nil, &newAdapter, &newHandshake)
+        // iOS 27 的 createListener 只返回随机端口、不返回主机地址：老 tunnel_create_rppairing
+        // 只拨 10.9.0.254，回环/小火箭未转发新端口时会直接 early eof。改为多候选（RSD 地址、
+        // 127.0.0.1、本机各活动网卡地址）广度优先重试，并拿到失败分类用于诊断。
+        let hosts = Self.tunnelHostCandidates()
+        NSLog("SONGGUO_RP multihost candidates=\(hosts)")
+        var allocated: [UnsafeMutablePointer<CChar>?] = []
+        var cHosts: [UnsafePointer<CChar>?] = []
+        for h in hosts {
+            let p = strdup(h)
+            allocated.append(p)
+            cHosts.append(p.map { UnsafePointer($0) })
+        }
+        defer { for p in allocated { free(p) } }
+        var failureKind: TunnelFailureKind = TunnelFailureNone
+        let err = cHosts.withUnsafeBufferPointer { buf in
+            withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    tunnel_create_rppairing_multihost(
+                        $0, socklen_t(MemoryLayout<sockaddr_in>.size), hostname, pairingHandle,
+                        nil, nil, buf.baseAddress, UInt(cHosts.count), &failureKind,
+                        &newAdapter, &newHandshake)
+                }
             }
         }
         adapter = newAdapter
         handshake = newHandshake
+        NSLog("SONGGUO_RP multihost result err=\(err != nil) failureKind=\(failureKind.rawValue)")
         do {
-            try Self.check(err, "建立本机 RPPairing 通道")
+            try Self.check(err, "建立本机 RPPairing 通道（分类 \(failureKind.rawValue)）")
         } catch {
             closeLocked()
             throw error
         }
+    }
+
+    /// 多候选隧道尝试时附带的本机活动 IPv4 地址（含 Wi‑Fi en0、蜂窝 pdp_ip*、utun 等），
+    /// 去重并排除 127.0.0.1（底层库会自动加）和 RSD 地址 10.9.0.254。
+    private static func tunnelHostCandidates() -> [String] {
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifap) == 0, let first = ifap else { return [] }
+        defer { freeifaddrs(ifap) }
+        var wifi: [String] = []
+        var cellular: [String] = []
+        var tunnel: [String] = []
+        var other: [String] = []
+        var seen = Set<String>()
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            ptr = cur.pointee.ifa_next
+            let flags = Int32(cur.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0, let addr = cur.pointee.ifa_addr else { continue }
+            guard Int32(addr.pointee.sa_family) == AF_INET else { continue }
+            let ip = numericAddress(addr)
+            guard ip != "127.0.0.1", ip != "10.9.0.254", ip != "0.0.0.0", seen.insert(ip).inserted else { continue }
+            let name = String(cString: cur.pointee.ifa_name)
+            if name == "en0" { wifi.append(ip) }
+            else if name.hasPrefix("pdp_ip") { cellular.append(ip) }
+            else if name.hasPrefix("utun") || name.hasPrefix("ipsec") { tunnel.append(ip) }
+            else { other.append(ip) }
+        }
+        return wifi + cellular + tunnel + other
     }
 
     private func isDDIMounted() async throws -> Bool {
@@ -830,6 +876,8 @@ final class LocalGPSController: @unchecked Sendable {
         let message = err.pointee.message.map { String(cString: $0) } ?? "unknown error"
         let code = err.pointee.code
         let subCode = err.pointee.sub_code
+        let subCodeText = subCode != 0 ? "\(code)/\(subCode)" : "\(code)"
+        NSLog("SONGGUO_ERR %@ failed: %@ (code %@)", step, message, subCodeText)
         idevice_error_free(err)
         let codes = subCode != 0 ? "\(code)/\(subCode)" : "\(code)"
         throw LocalGPSError(step: step, message: "\(message)（错误码 \(codes)）")
