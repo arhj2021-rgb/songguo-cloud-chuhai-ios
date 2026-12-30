@@ -31,7 +31,7 @@ final class LocalRelay {
     }
 
     private let proxyPorts: [UInt16] = [1082]
-    private let targetHost = "10.7.0.1"
+    private let targetHost = "127.0.0.1"
     private let targetPort: UInt16 = 49152
     static let listenPort: UInt16 = 49777
 
