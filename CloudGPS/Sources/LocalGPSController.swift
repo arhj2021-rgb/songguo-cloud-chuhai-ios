@@ -208,9 +208,9 @@ final class LocalGPSController: @unchecked Sendable {
                 switch state {
                 case .ready:
                     NSLog("SONGGUO_NW ready \(self.host):\(self.port)")
-                    self.probeRawRPPairing(connection: connection) { msg in
-                        finish(true, msg)
-                    }
+                    // TCP 已连通就说明回环链路正常；raw RPPairing 探针发出的 v19 握手会被
+                    // remotepairingd 主动断开，不能把它当成本机中继不可用。
+                    finish(true, "TCP 已连接")
                 case .failed(let error):
                     NSLog("SONGGUO_NW failed err=\(String(describing: error))")
                     finish(false, "连接 \(self.host):\(self.port) 失败：\(error.localizedDescription)")
