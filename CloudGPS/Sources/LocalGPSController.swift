@@ -158,6 +158,39 @@ final class LocalGPSController: @unchecked Sendable {
         await probeLoopbackDirect(timeout: timeout)
     }
 
+    /// 临时诊断：TCP 连通后发一帧原生 RPPairing 握手，记录服务器是否回包或直接断开。
+    private func probeRawRPPairing(connection: NWConnection, done: @escaping (String) -> Void) {
+        let json = #"{"message":{"plain":{"_0":{"request":{"_0":{"handshake":{"_0":{"hostOptions":{"attemptPairVerify":true},"wireProtocolVersion":19}}}}}}},"originatedBy":"host","sequenceNumber":0}"#
+        var frame = Data("RPPairing".utf8)
+        let payload = Array(json.utf8)
+        let len = UInt16(payload.count)
+        frame.append(UInt8(len >> 8))
+        frame.append(UInt8(len & 0xff))
+        frame.append(contentsOf: payload)
+        let gate = ResumeGate()
+        let finishProbe: (String) -> Void = { msg in
+            guard gate.claim() else { return }
+            done(msg)
+        }
+        connection.send(content: frame, completion: .contentProcessed { error in
+            NSLog("SONGGUO_RP send bytes=\(frame.count) err=\(String(describing: error))")
+            if let error {
+                finishProbe("RPPairing 发送失败：\(error)")
+                return
+            }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, error in
+                let n = data?.count ?? 0
+                let hex = data?.prefix(48).map { String(format: "%02x", $0) }.joined() ?? ""
+                let text = data.flatMap { String(data: $0.prefix(400), encoding: .utf8) } ?? ""
+                NSLog("SONGGUO_RP recv n=\(n) complete=\(isComplete) err=\(String(describing: error)) hex=\(hex) text=\(text)")
+                finishProbe("RPPairing 回包 \(n) 字节")
+            }
+        })
+        queue.asyncAfter(deadline: .now() + 2.0) {
+            finishProbe("RPPairing 回包超时")
+        }
+    }
+
     private func probeLoopbackDirect(timeout: TimeInterval) async -> (Bool, String) {
         await withCheckedContinuation { cont in
             let gate = ResumeGate()
@@ -175,7 +208,9 @@ final class LocalGPSController: @unchecked Sendable {
                 switch state {
                 case .ready:
                     NSLog("SONGGUO_NW ready \(self.host):\(self.port)")
-                    finish(true, "回环隧道已连通 \(self.host):\(self.port)")
+                    self.probeRawRPPairing(connection: connection) { msg in
+                        finish(true, msg)
+                    }
                 case .failed(let error):
                     NSLog("SONGGUO_NW failed err=\(String(describing: error))")
                     finish(false, "连接 \(self.host):\(self.port) 失败：\(error.localizedDescription)")
