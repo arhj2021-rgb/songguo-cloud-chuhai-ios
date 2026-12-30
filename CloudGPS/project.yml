@@ -30,11 +30,15 @@ targets:
         buildPhase: resources
       - path: Resources/MFi/identity.pk8
         buildPhase: resources
+      - path: Resources/tunnel_config.json
+        buildPhase: resources
     dependencies:
       - framework: Frameworks/IDevice.xcframework
         embed: false
       - framework: Frameworks/EMProxy.xcframework
         embed: false
+      - target: SongguoTunnel
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.songguo.cloudgps
@@ -48,6 +52,31 @@ targets:
         MARKETING_VERSION: "2.4.2"
         CURRENT_PROJECT_VERSION: "51"
         OTHER_LDFLAGS: "$(inherited) -licucore"
+  SongguoTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Tunnel
+        excludes:
+          - Info.plist
+          - Tunnel.entitlements
+          - Libbox.xcframework
+    dependencies:
+      - framework: Tunnel/Libbox.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.songguo.cloudgps.tunnel
+        PRODUCT_NAME: SongguoTunnel
+        INFOPLIST_FILE: Tunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGN_ENTITLEMENTS: Tunnel/Tunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "2.4.2"
+        CURRENT_PROJECT_VERSION: "51"
+        SKIP_INSTALL: "YES"
+        OTHER_LDFLAGS: "$(inherited) -lresolv -licucore -framework UIKit"
 
 
 
