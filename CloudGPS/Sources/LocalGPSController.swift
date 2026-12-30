@@ -29,6 +29,16 @@ final class LocalGPSController: @unchecked Sendable {
     private let port: UInt16 = 49152
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
+
+    private static let initLogger: Void = {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let path = dir.appendingPathComponent("idevice_debug.log").path
+        if let c = strdup(path) {
+            let rc = idevice_init_logger(Debug, Debug, c)
+            free(c)
+            NSLog("SONGGUO_RP logger init rc=\(rc.rawValue) path=\(path)")
+        }
+    }()
     
 
     private var adapter: OpaquePointer?
@@ -524,6 +534,7 @@ final class LocalGPSController: @unchecked Sendable {
         // iOS 27 的 createListener 只返回随机端口、不返回主机地址：老 tunnel_create_rppairing
         // 只拨 10.9.0.254，回环/小火箭未转发新端口时会直接 early eof。改为多候选（RSD 地址、
         // 127.0.0.1、本机各活动网卡地址）广度优先重试，并拿到失败分类用于诊断。
+        _ = Self.initLogger
         let hosts = Self.tunnelHostCandidates()
         NSLog("SONGGUO_RP multihost candidates=\(hosts)")
         var allocated: [UnsafeMutablePointer<CChar>?] = []
