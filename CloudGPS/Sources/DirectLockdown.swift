@@ -114,11 +114,11 @@ enum DirectLockdownTransport {
         let loopback = found.filter { $0.name == "lo0" }
         var ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
-        // ldprobe 验证过：个人热点 bridge100 用「AF_INET6 映射目标 + IPV6_BOUND_IF(lo0)」可直接连上本机 lockdownd。
-        // 之前实测能建立 CoreDeviceProxy 隧道，所以热点场景必须第一个试，避免热点空闲 90 秒自动关闭。
+        // ldprobe 验证过：个人热点 bridge100 用「AF_INET6 映射源地址 ::ffff:172.20.10.1 + 目标 ::ffff:0.0.0.0 + IPV6_BOUND_IF(lo0)」
+        // 可以稳定连上本机 lockdownd，所以热点场景首选 zero；ld 仅作后备。
         for item in hotspot {
-            ordered.append((name: "hotspotld-\(item.name)", ip: item.ip))
             ordered.append((name: "hotspotzero-\(item.name)", ip: item.ip))
+            ordered.append((name: "hotspotld-\(item.name)", ip: item.ip))
         }
         ordered += hotspot
         for item in hotspot {
@@ -844,9 +844,10 @@ enum DirectTunnel {
         // 只看 bridge 是否存在会误判为“热点就绪”，导致后续 connect 全部超时。
         let hasWifi = candidates.contains { $0.name.hasPrefix("en") }
         var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }
+        var shortcutOK = true
         if !hasWifi {
             log("直连配对：没有 Wi-Fi，调用快捷指令 \(HotspotShortcut.shortcutName) 确保个人热点已开启")
-            let shortcutOK = HotspotShortcut.enableSync(timeout: 20)
+            shortcutOK = HotspotShortcut.enableSync(timeout: 20)
             log("直连配对：快捷指令返回 \(shortcutOK)")
             for _ in 0..<25 {
                 Thread.sleep(forTimeInterval: 0.4)
@@ -895,7 +896,10 @@ enum DirectTunnel {
                 log("直连配对：\(candidate.name) 失败：\(error.localizedDescription)")
             }
         }
-        throw DirectTunnelError(message: lastFailure?.localizedDescription ?? "直连配对失败：lockdownd 没有接受任何本机地址")
+        let hint = (!hasWifi && !shortcutOK)
+            ? "。纯 5G 改定位需要「热点快捷指令」，请先在主页面点「安装热点快捷指令」"
+            : ""
+        throw DirectTunnelError(message: (lastFailure?.localizedDescription ?? "直连配对失败：lockdownd 没有接受任何本机地址") + hint)
     }
 
     private static func filteredClassicData(from data: Data) -> Data {

@@ -608,6 +608,8 @@ struct MapStatusBanner: View {
 
 struct MapBottomPanel: View {
     @EnvironmentObject var model: AppModel
+    @AppStorage(HotspotShortcut.confirmedKey) private var hotspotShortcutReady = false
+    @State private var shortcutImportOpened = false
     let onDevices: () -> Void
     let onSaveFavorite: () -> Void
     let onCoordinates: () -> Void
@@ -701,6 +703,27 @@ struct MapBottomPanel: View {
                 .font(.system(size: 11.5, design: .monospaced))
                 .foregroundColor(.sgMuted)
                 .lineLimit(1)
+
+            if model.localMode && !hotspotShortcutReady {
+                Button {
+                    shortcutImportOpened = true
+                    HotspotShortcut.openImportPage()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: shortcutImportOpened ? "checkmark.circle" : "square.and.arrow.down")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(shortcutImportOpened ? "已打开快捷指令：点「添加快捷指令」后回来" : "首次使用：安装热点快捷指令（只需一次）")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(2)
+                    }
+                    .foregroundColor(shortcutImportOpened ? .sgMuted : .sgTeal)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.sgTeal.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+            }
 
             HStack(spacing: 8) {
                 Button {
@@ -845,6 +868,7 @@ struct AccountSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var installer = RenewalInstaller.shared
+    @AppStorage(HotspotShortcut.confirmedKey) private var hotspotShortcutReady = false
 
     private static let expirationFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -1009,7 +1033,7 @@ struct AccountSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("不用 SideStore、快捷指令、回环 VPN 或手工下载：点按钮通知电脑端松果软件，由它自动重签并在同一 Wi-Fi 下直装本机。安装时 App 会被系统替换，重新打开即可看到新有效期。")
+                    Text("不用 SideStore、回环 VPN 或手工下载：点按钮通知电脑端松果软件，由它自动重签并在同一 Wi-Fi 下直装本机。安装时 App 会被系统替换，重新打开即可看到新有效期。")
                         .font(.system(size: 12))
                         .foregroundColor(.sgMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1038,7 +1062,7 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 App 内置回环服务 + Shadowrocket「包含路由 10.7.0.1/32」直接修改，纯 5G 可用。")
+                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 App 直连修改：有 Wi‑Fi 直接走本机，纯 5G 自动调起「热点快捷指令」点亮个人热点，Shadowrocket 保持正常开启即可。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
@@ -1047,13 +1071,23 @@ struct AccountSheet: View {
                     HStack(spacing: 6) {
                         Image(systemName: model.localLinkWarm ? "checkmark.circle.fill" : "circle.dashed")
                             .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
-                        Text(model.localLinkWarm ? "本机通道已保持：断 Wi‑Fi 可用 5G 继续控制" : "请先连接 Shadowrocket（开启「包含路由 10.7.0.1/32」），再点「改到此处」")
+                        Text(model.localLinkWarm ? "本机通道正常：Wi‑Fi / 5G 都可以改定位" : "点「改到此处」会自动点亮个人热点并建立本机直连，保持 Shadowrocket 开启即可")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.72)))
+
+                    Button {
+                        HotspotShortcut.openImportPage()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: hotspotShortcutReady ? "checkmark.circle.fill" : "square.and.arrow.down")
+                            Text(hotspotShortcutReady ? "重新安装热点快捷指令" : "一键安装热点快捷指令")
+                        }
+                    }
+                    .buttonStyle(SGSecondaryButtonStyle())
 
                     Button {
                         Task { await model.runDiagnostics() }

@@ -6,9 +6,34 @@ import UIKit
 /// 「SongguoHotspot」快捷指令拥有系统设置权限，可由 URL Scheme 唤起并 x-success 回调。
 enum HotspotShortcut {
     static let shortcutName = "SongguoHotspot"
+    static let confirmedKey = "cg_hotspot_shortcut_ready_v1"
+    /// 客户机首次使用由 App 调起导入；文件托管在公开仓库，安装一次即可。
+    static let hostedShortcutURL = "https://github.com/arhj2021-rgb/songguo-cloud-chuhai-ios/releases/download/shortcut-v1/SongguoHotspot.shortcut"
     private static let lock = NSLock()
     private static var waiters: [DispatchSemaphore] = []
     private static var pending = false
+
+    static var isConfirmed: Bool {
+        UserDefaults.standard.bool(forKey: confirmedKey)
+    }
+
+    static var importURL: URL {
+        var comps = URLComponents()
+        comps.scheme = "shortcuts"
+        comps.host = "import-shortcut"
+        comps.queryItems = [
+            URLQueryItem(name: "url", value: hostedShortcutURL),
+            URLQueryItem(name: "name", value: shortcutName)
+        ]
+        return comps.url!
+    }
+
+    static func openImportPage() {
+        DispatchQueue.main.async {
+            NSLog("SONGGUO_HOTSPOT_SHORTCUT import url=%@", importURL.absoluteString)
+            UIApplication.shared.open(importURL, options: [:], completionHandler: nil)
+        }
+    }
 
     static var runURL: URL {
         var comps = URLComponents()
@@ -55,6 +80,7 @@ enum HotspotShortcut {
 
     static func handleCallback(_ url: URL) {
         NSLog("SONGGUO_HOTSPOT_SHORTCUT callback url=%@", url.absoluteString)
+        UserDefaults.standard.set(true, forKey: confirmedKey)
         lock.lock()
         let list = waiters
         waiters = []
