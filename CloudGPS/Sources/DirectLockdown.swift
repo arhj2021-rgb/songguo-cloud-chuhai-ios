@@ -44,6 +44,7 @@ enum DirectLockdownTransport {
 
     private static func discover() -> [Candidate] {
         var found: [(name: String, ip: String)] = []
+        var foundV6: [(name: String, ip: String)] = []
         var ifap: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifap) == 0, let first = ifap else { return [] }
         defer { freeifaddrs(ifap) }
@@ -53,9 +54,29 @@ enum DirectLockdownTransport {
             let entry = pointer.pointee
             defer { cursor = entry.ifa_next }
 
-            guard let addr = entry.ifa_addr,
-                  addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            guard let addr = entry.ifa_addr else { continue }
             let name = String(cString: entry.ifa_name)
+            if addr.pointee.sa_family == sa_family_t(AF_INET6) {
+                // awdl0 / llw0 是常开的非点对点无线接口，带 IPv6 链路本地地址。
+                // 纯 5G 下它可能成为除个人热点外唯一可用的非点对点接口。
+                guard name == "awdl0" || name == "llw0" else { continue }
+                let flags = entry.ifa_flags
+                guard flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+                var sin6 = sockaddr_in6()
+                withUnsafeMutableBytes(of: &sin6) { dst in
+                    let length = min(Int(addr.pointee.sa_len), dst.count)
+                    dst.copyBytes(from: UnsafeRawBufferPointer(start: UnsafeRawPointer(addr), count: length))
+                }
+                var raw = sin6.sin6_addr
+                var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                guard inet_ntop(AF_INET6, &raw, &text, socklen_t(text.count)) != nil else { continue }
+                let ip = String(cString: text)
+                if ip.lowercased().hasPrefix("fe80:") {
+                    foundV6.append((name, ip))
+                }
+                continue
+            }
+            guard addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
             let isOnLink = (name.hasPrefix("en") || name.hasPrefix("bridge")) && !name.hasPrefix("ap")
             // 5G 场景没有 Wi-Fi：小火箭开启时 utun* 有本机 IPv4，纯蜂窝走 pdp_ip0。
             // 这两类接口都是点对点接口，单独放开 IFF_POINTOPOINT 过滤做候选兜底。
@@ -93,6 +114,13 @@ enum DirectLockdownTransport {
         var ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
             + hotspot
+        // 纯 5G 没有热点时的尝试：awdl0 / llw0 链路本地 IPv6（非点对点、非回环）。
+        let awdlV6 = foundV6.filter { $0.name == "awdl0" } + foundV6.filter { $0.name != "awdl0" }
+        for item in awdlV6 {
+            ordered.append((name: "awdl6-\(item.name)", ip: item.ip))
+            ordered.append((name: "awdl6lo-\(item.name)", ip: item.ip))
+            ordered.append((name: "awdl6if-\(item.name)", ip: item.ip))
+        }
         // 纯 5G + 小火箭：utun 是本机唯一非回环 IPv4 接口（pdp_ip0 也是本机接口）。
         // 用 ldprobe 的 dual-stack + lo0 绑定技巧绕过沙盒对 62078 的限制，并把源地址
         // 显式绑定为 utun / pdp 的本机地址，目标写 127.0.0.1，让 lockdownd 看到
@@ -134,6 +162,21 @@ enum DirectLockdownTransport {
                            port: UInt16 = lockdownPort,
                            timeoutMs: Int32 = 2500,
                            log: @escaping (String) -> Void) -> Int32? {
+        if candidate.name.hasPrefix("awdl6-") || candidate.name.hasPrefix("awdl6lo-") || candidate.name.hasPrefix("awdl6if-") {
+            let mode: String
+            let ifName: String
+            if candidate.name.hasPrefix("awdl6lo-") {
+                mode = "lo"
+                ifName = String(candidate.name.dropFirst("awdl6lo-".count))
+            } else if candidate.name.hasPrefix("awdl6if-") {
+                mode = "if"
+                ifName = String(candidate.name.dropFirst("awdl6if-".count))
+            } else {
+                mode = "plain"
+                ifName = String(candidate.name.dropFirst("awdl6-".count))
+            }
+            return openLinkLocalV6Socket(label: candidate.name, interface: ifName, ip: candidate.ip, mode: mode, port: port, timeoutMs: 1500, log: log)
+        }
         if candidate.name == "emproxy" {
             return openEMProxySocket(ip: candidate.ip, port: port, timeoutMs: max(timeoutMs, 4000), log: log)
         }
@@ -200,6 +243,74 @@ enum DirectLockdownTransport {
         _ = fcntl(fd, F_SETFL, flags)
         ok = true
         log("直连 socket 已连接 \(candidate.name) \(candidate.ip):\(port) fd=\(fd)")
+        return fd
+    }
+
+    /// 连接 awdl0 / llw0 自己的链路本地 IPv6 地址，测试 lockdownd 是否接受
+    /// 非点对点、非回环的链路本地来源。plain 不绑定接口；lo / if 分别绑定 lo0 / 该接口。
+    private static func openLinkLocalV6Socket(label: String,
+                                             interface: String,
+                                             ip: String,
+                                             mode: String,
+                                             port: UInt16,
+                                             timeoutMs: Int32,
+                                             log: @escaping (String) -> Void) -> Int32? {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            log("链本地 socket 创建失败 label=\(label) errno=\(errno)")
+            return nil
+        }
+        var ok = false
+        defer { if !ok { close(fd) } }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        if mode != "plain" {
+            let bindName = mode == "lo" ? "lo0" : interface
+            var index = if_nametoindex(bindName)
+            guard index != 0,
+                  setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+                log("链本地 BOUND_IF(\(bindName)) 失败 label=\(label) errno=\(errno)")
+                return nil
+            }
+        }
+        var dest = sockaddr_in6()
+        dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        dest.sin6_family = sa_family_t(AF_INET6)
+        dest.sin6_port = port.bigEndian
+        let clean = ip.split(separator: "%").first.map(String.init) ?? ip
+        guard clean.withCString({ inet_pton(AF_INET6, $0, &dest.sin6_addr) }) == 1 else {
+            log("链本地 inet_pton 失败 label=\(label) ip=\(ip)")
+            return nil
+        }
+        dest.sin6_scope_id = if_nametoindex(interface)
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &dest) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        if rc != 0 {
+            let error = errno
+            if error != EINPROGRESS && error != EWOULDBLOCK {
+                log("链本地 connect 失败 label=\(label) ip=\(ip) errno=\(error)")
+                return nil
+            }
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&descriptor, 1, timeoutMs) > 0 else {
+                log("链本地 poll 超时 label=\(label) ip=\(ip) errno=\(errno)")
+                return nil
+            }
+            var soError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
+                log("链本地 SO_ERROR=\(soError) label=\(label) ip=\(ip)")
+                return nil
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        ok = true
+        log("链本地已连接 label=\(label) ip=\(ip):\(port) fd=\(fd)")
         return fd
     }
 
@@ -381,7 +492,7 @@ enum DirectTunnel {
         defer { idevice_pairing_file_free(pairRecord) }
 
         var candidates = DirectLockdownTransport.candidates()
-        var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }
+        var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") || $0.name.hasPrefix("awdl6-") }
         if !hasOnLink {
             log("直连配对：没有 Wi-Fi/热点接口，自动开启个人热点")
             let requested = HotspotController.setEnabled(true)
@@ -390,7 +501,7 @@ enum DirectTunnel {
                 Thread.sleep(forTimeInterval: 0.4)
                 DirectLockdownTransport.invalidateCache()
                 candidates = DirectLockdownTransport.candidates()
-                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }) {
+                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") || $0.name.hasPrefix("awdl6-") }) {
                     hasOnLink = true
                     break
                 }
