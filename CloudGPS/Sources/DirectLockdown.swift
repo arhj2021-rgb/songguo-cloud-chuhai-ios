@@ -21,6 +21,7 @@ enum DirectLockdownTransport {
             if name.hasPrefix("bridge") { return "个人热点" }
             if name.hasPrefix("utun") { return "小火箭隧道" }
             if name.hasPrefix("pdp") { return "蜂窝网络" }
+            if name == "lo0" { return "本机回环" }
             return "Wi-Fi"
         }
     }
@@ -57,10 +58,12 @@ enum DirectLockdownTransport {
             // 5G 场景没有 Wi-Fi：小火箭开启时 utun* 有本机 IPv4，纯蜂窝走 pdp_ip0。
             // 这两类接口都是点对点接口，单独放开 IFF_POINTOPOINT 过滤做候选兜底。
             let isFallback = name.hasPrefix("utun") || name.hasPrefix("pdp")
-            guard isOnLink || isFallback else { continue }
+            // 最后再试一次本机回环，确认纯 5G 下沙盒是否放行 127.0.0.1:62078。
+            let isLoopback = name == "lo0"
+            guard isOnLink || isFallback || isLoopback else { continue }
             let flags = entry.ifa_flags
-            guard flags & UInt32(IFF_UP) != 0,
-                  flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            guard flags & UInt32(IFF_UP) != 0 else { continue }
+            if flags & UInt32(IFF_LOOPBACK) != 0 && !isLoopback { continue }
             if isOnLink && flags & UInt32(IFF_POINTOPOINT) != 0 { continue }
 
             var sin = sockaddr_in()
@@ -72,7 +75,11 @@ enum DirectLockdownTransport {
             var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             guard inet_ntop(AF_INET, &raw, &text, socklen_t(text.count)) != nil else { continue }
             let ip = String(cString: text)
-            guard !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), ip != "0.0.0.0" else { continue }
+            if isLoopback {
+                guard ip == "127.0.0.1" else { continue }
+            } else {
+                guard !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), ip != "0.0.0.0" else { continue }
+            }
             found.append((name, ip))
         }
 
@@ -80,11 +87,13 @@ enum DirectLockdownTransport {
         let hotspot = found.filter { $0.name.hasPrefix("bridge") }
         let vpn = found.filter { $0.name.hasPrefix("utun") }
         let cellular = found.filter { $0.name.hasPrefix("pdp") }
+        let loopback = found.filter { $0.name == "lo0" }
         let ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
             + hotspot
             + vpn
             + cellular
+            + loopback
         return ordered.map { Candidate(name: $0.name, ip: $0.ip) }
     }
 
