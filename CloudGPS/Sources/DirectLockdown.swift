@@ -103,6 +103,14 @@ enum DirectLockdownTransport {
         if let c = cellular.first {
             ordered.append((name: "losrc-pdp", ip: c.ip))
         }
+        // 127.0.0.1 会被沙盒按回环规则拦住；目标写 0.0.0.0 同样落到本机 lockdownd，
+        // 但能绕过 62078 的 loopback 沙盒判断（ldprobe 同款技巧）。
+        if let v = vpn.first {
+            ordered.append((name: "losrc-utun-any", ip: v.ip))
+        }
+        if let c = cellular.first {
+            ordered.append((name: "losrc-pdp-any", ip: c.ip))
+        }
         // 小火箭 + EMProxy 回环：VPN 的 utun 在线时，向 10.7.0.1:62078 发起普通 socket，
         // 经小火箭本地 WireGuard 节点送进 App 内 EMProxy，互换源目后以来源 10.7.0.1
         // 投递到本机 127.0.0.1:62078，绕过 iOS 27 对回环来源的拒绝。Wi-Fi/hotspot 优先。
@@ -124,7 +132,8 @@ enum DirectLockdownTransport {
             return openEMProxySocket(ip: candidate.ip, port: port, timeoutMs: max(timeoutMs, 4000), log: log)
         }
         if candidate.name.hasPrefix("losrc") {
-            return openLoopbackSourceSocket(sourceIP: candidate.ip, name: candidate.name, port: port, timeoutMs: max(timeoutMs, 2500), log: log)
+            let destination = candidate.name.hasSuffix("-any") ? "0.0.0.0" : "127.0.0.1"
+            return openLoopbackSourceSocket(sourceIP: candidate.ip, destination: destination, name: candidate.name, port: port, timeoutMs: max(timeoutMs, 2500), log: log)
         }
         let fd = socket(AF_INET6, SOCK_STREAM, 0)
         guard fd >= 0 else {
@@ -241,6 +250,7 @@ enum DirectLockdownTransport {
 
     /// 以本机 utun / pdp 地址为源，连到 127.0.0.1:port（ldprobe 的 dual-stack + lo0 沙盒绕过）。
     private static func openLoopbackSourceSocket(sourceIP: String,
+                                                  destination: String,
                                                   name: String,
                                                   port: UInt16,
                                                   timeoutMs: Int32,
@@ -286,8 +296,9 @@ enum DirectLockdownTransport {
         dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
         dest.sin6_family = sa_family_t(AF_INET6)
         dest.sin6_port = port.bigEndian
-        guard "::ffff:127.0.0.1".withCString({ inet_pton(AF_INET6, $0, &dest.sin6_addr) }) == 1 else {
-            log("源地址直连无效目标 127.0.0.1")
+        let mappedDestination = "::ffff:\(destination)"
+        guard mappedDestination.withCString({ inet_pton(AF_INET6, $0, &dest.sin6_addr) }) == 1 else {
+            log("源地址直连无效目标 \(destination)")
             return nil
         }
         let flags = fcntl(fd, F_GETFL, 0)
@@ -300,24 +311,24 @@ enum DirectLockdownTransport {
         if rc != 0 {
             let error = errno
             if error != EINPROGRESS && error != EWOULDBLOCK {
-                log("源地址直连 connect \(name) \(sourceIP)->127.0.0.1:\(port) 失败 errno=\(error)")
+                log("源地址直连 connect \(name) \(sourceIP)->\(destination):\(port) 失败 errno=\(error)")
                 return nil
             }
             var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
             guard poll(&descriptor, 1, timeoutMs) > 0 else {
-                log("源地址直连 poll 超时 \(name) \(sourceIP)->127.0.0.1:\(port) errno=\(errno)")
+                log("源地址直连 poll 超时 \(name) \(sourceIP)->\(destination):\(port) errno=\(errno)")
                 return nil
             }
             var soError: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
-                log("源地址直连 SO_ERROR=\(soError) \(name) \(sourceIP)->127.0.0.1:\(port)")
+                log("源地址直连 SO_ERROR=\(soError) \(name) \(sourceIP)->\(destination):\(port)")
                 return nil
             }
         }
         _ = fcntl(fd, F_SETFL, flags)
         ok = true
-        log("源地址直连已连接 \(name) 源=\(sourceIP) -> 127.0.0.1:\(port) fd=\(fd)")
+        log("源地址直连已连接 \(name) 源=\(sourceIP) -> \(destination):\(port) fd=\(fd)")
         return fd
     }
 }
