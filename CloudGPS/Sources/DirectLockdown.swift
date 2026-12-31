@@ -114,7 +114,13 @@ enum DirectLockdownTransport {
         let loopback = found.filter { $0.name == "lo0" }
         var ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
-        // 个人热点 bridge100 用本机地址经过 lo0 绑定会超时，单独先试直连自身 IPv4/IPv6。
+        // ldprobe 验证过：个人热点 bridge100 用「AF_INET6 映射目标 + IPV6_BOUND_IF(lo0)」可直接连上本机 lockdownd。
+        // 之前实测能建立 CoreDeviceProxy 隧道，所以热点场景必须第一个试，避免热点空闲 90 秒自动关闭。
+        for item in hotspot {
+            ordered.append((name: "hotspotld-\(item.name)", ip: item.ip))
+            ordered.append((name: "hotspotzero-\(item.name)", ip: item.ip))
+        }
+        ordered += hotspot
         for item in hotspot {
             ordered.append((name: "bridge4-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge4if-\(item.name)", ip: item.ip))
@@ -131,7 +137,6 @@ enum DirectLockdownTransport {
         for item in bridgeV6 {
             ordered.append((name: "bridge6ll-\(item.name)", ip: item.ip))
         }
-        ordered += hotspot
         // 纯 5G 没有热点时的尝试：awdl0 / llw0 链路本地 IPv6（非点对点、非回环）。
         let awdlV6 = foundV6.filter { $0.name == "awdl0" } + foundV6.filter { $0.name != "awdl0" }
         for item in awdlV6 {
@@ -184,6 +189,11 @@ enum DirectLockdownTransport {
             let ifName = String(candidate.name.dropFirst("bridge6ll-".count))
             return openLinkLocalV6Socket(label: candidate.name, interface: ifName, ip: candidate.ip,
                                          mode: "if", port: port, timeoutMs: 1500, log: log)
+        }
+        if candidate.name.hasPrefix("hotspotld-") || candidate.name.hasPrefix("hotspotzero-") {
+            let mode = candidate.name.hasPrefix("hotspotzero-") ? "zero" : "ld"
+            return openHotspotLo0Socket(label: candidate.name, ip: candidate.ip, mode: mode,
+                                        port: port, timeoutMs: max(timeoutMs, 2500), log: log)
         }
         if candidate.name.hasPrefix("bridge4") || candidate.name.hasPrefix("bridge6") {
             let ipv6 = candidate.name.hasPrefix("bridge6")
@@ -303,8 +313,115 @@ enum DirectLockdownTransport {
             }
         }
         _ = fcntl(fd, F_SETFL, flags)
+        var local = sockaddr_in6()
+        var localLen = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let grc = withUnsafeMutablePointer(to: &local) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &localLen) }
+        }
+        if grc == 0 {
+            var raw = local.sin6_addr
+            var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            if inet_ntop(AF_INET6, &raw, &text, socklen_t(text.count)) != nil {
+                log("直连 socket 本地源 \(String(cString: text)) \(candidate.name) \(candidate.ip):\(port)")
+            }
+        }
+        var rtv = timeval(tv_sec: 8, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, socklen_t(MemoryLayout<timeval>.size))
         ok = true
         log("直连 socket 已连接 \(candidate.name) \(candidate.ip):\(port) fd=\(fd)")
+        return fd
+    }
+
+    /// ldprobe 在热点 bridge100 上验证过的两种组合（必须同时 IPV6_BOUND_IF(lo0)）：
+    /// ld  ：目标 ::ffff:<bridge IP>，不绑源地址（由内核选热点地址）。
+    /// zero：目标 ::ffff:0.0.0.0，源地址绑成 ::ffff:<bridge IP>。
+    private static func openHotspotLo0Socket(label: String, ip: String, mode: String,
+                                             port: UInt16, timeoutMs: Int32,
+                                             log: @escaping (String) -> Void) -> Int32? {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            log("热点LD socket 创建失败 label=\(label) errno=\(errno)")
+            return nil
+        }
+        var ok = false
+        defer { if !ok { close(fd) } }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var v6only: Int32 = 0
+        guard setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            log("热点LD IPV6_V6ONLY 失败 label=\(label) errno=\(errno)")
+            return nil
+        }
+        var loIndex = if_nametoindex("lo0")
+        guard loIndex != 0,
+              setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &loIndex, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+            log("热点LD BOUND_IF(lo0) 失败 label=\(label) errno=\(errno)")
+            return nil
+        }
+        if mode == "zero" {
+            var src = sockaddr_in6()
+            src.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            src.sin6_family = sa_family_t(AF_INET6)
+            let mappedSrc = "::ffff:\(ip)"
+            guard mappedSrc.withCString({ inet_pton(AF_INET6, $0, &src.sin6_addr) }) == 1 else { return nil }
+            let brc = withUnsafePointer(to: &src) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+            log("热点LD bind source label=\(label) ip=\(ip) rc=\(brc) errno=\(errno)")
+            if brc != 0 { return nil }
+        }
+        var dest = sockaddr_in6()
+        dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        dest.sin6_family = sa_family_t(AF_INET6)
+        dest.sin6_port = port.bigEndian
+        let target = mode == "zero" ? "::ffff:0.0.0.0" : "::ffff:\(ip)"
+        guard target.withCString({ inet_pton(AF_INET6, $0, &dest.sin6_addr) }) == 1 else { return nil }
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &dest) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        if rc != 0 {
+            let error = errno
+            if error != EINPROGRESS && error != EWOULDBLOCK {
+                log("热点LD connect 失败 label=\(label) target=\(target) errno=\(error)")
+                return nil
+            }
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&descriptor, 1, timeoutMs) > 0 else {
+                log("热点LD poll 超时 label=\(label) target=\(target) errno=\(errno)")
+                return nil
+            }
+            var soError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
+                log("热点LD SO_ERROR=\(soError) label=\(label) target=\(target)")
+                return nil
+            }
+        }
+        var local = sockaddr_in6()
+        var localLen = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let grc = withUnsafeMutablePointer(to: &local) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &localLen) }
+        }
+        if grc == 0 {
+            var raw = local.sin6_addr
+            var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            if inet_ntop(AF_INET6, &raw, &text, socklen_t(text.count)) != nil {
+                log("热点LD 本地源 \(String(cString: text)) label=\(label) target=\(target)")
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        var rtv = timeval(tv_sec: 8, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, socklen_t(MemoryLayout<timeval>.size))
+        ok = true
+        log("热点LD 已连接 label=\(label) target=\(target) fd=\(fd)")
         return fd
     }
 
@@ -722,16 +839,20 @@ enum DirectTunnel {
         defer { idevice_pairing_file_free(pairRecord) }
 
         var candidates = DirectLockdownTransport.candidates()
+        // 只要没有连上真正的 Wi-Fi（en*），每次都调用快捷指令把个人热点重新点亮：
+        // bridge100 在热点空闲约 90 秒后会自动关闭，但接口仍留在 getifaddrs 里，
+        // 只看 bridge 是否存在会误判为“热点就绪”，导致后续 connect 全部超时。
+        let hasWifi = candidates.contains { $0.name.hasPrefix("en") }
         var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }
-        if !hasOnLink {
-            log("直连配对：没有 Wi-Fi/热点接口，调用快捷指令 \(HotspotShortcut.shortcutName) 打开个人热点")
+        if !hasWifi {
+            log("直连配对：没有 Wi-Fi，调用快捷指令 \(HotspotShortcut.shortcutName) 确保个人热点已开启")
             let shortcutOK = HotspotShortcut.enableSync(timeout: 20)
             log("直连配对：快捷指令返回 \(shortcutOK)")
             for _ in 0..<25 {
                 Thread.sleep(forTimeInterval: 0.4)
                 DirectLockdownTransport.invalidateCache()
                 candidates = DirectLockdownTransport.candidates()
-                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }) {
+                if candidates.contains(where: { $0.name.hasPrefix("bridge") }) {
                     hasOnLink = true
                     break
                 }
