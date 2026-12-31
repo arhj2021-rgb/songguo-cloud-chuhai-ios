@@ -79,12 +79,18 @@ enum HotspotController {
     }
 
     /// Netrb 导出符号是 Mach-O 名字（带下划线），Apple 自己的软链接代码也是传 "_NETRBClientCreate"。
+    private static func rawSym(_ handle: UnsafeMutableRawPointer?, _ name: String) -> UnsafeMutableRawPointer? {
+        guard let handle else { return nil }
+        return name.withCString { dlsym(handle, $0) }
+    }
+
     private static func sym(_ handle: UnsafeMutableRawPointer, _ name: String) -> UnsafeMutableRawPointer? {
-        var p: UnsafeMutableRawPointer? = dlsym(handle, name)
-        if p == nil { p = dlsym(handle, "_" + name) }
-        if p == nil { p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) }
-        if p == nil { p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_" + name) }
-        return p
+        if let p = rawSym(handle, name) { return p }
+        if let p = rawSym(handle, "_" + name) { return p }
+        let fallback = UnsafeMutableRawPointer(bitPattern: -2)
+        if let p = rawSym(fallback, name) { return p }
+        if let p = rawSym(fallback, "_" + name) { return p }
+        return nil
     }
 
     @discardableResult
