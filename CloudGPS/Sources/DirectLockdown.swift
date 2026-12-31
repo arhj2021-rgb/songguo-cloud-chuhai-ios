@@ -19,6 +19,7 @@ enum DirectLockdownTransport {
         let ip: String
         var role: String {
             if name == "emproxy" { return "小火箭回环" }
+            if name.hasPrefix("losrc") { return "隧道源地址直连" }
             if name.hasPrefix("bridge") { return "个人热点" }
             if name.hasPrefix("utun") { return "小火箭隧道" }
             if name.hasPrefix("pdp") { return "蜂窝网络" }
@@ -92,6 +93,16 @@ enum DirectLockdownTransport {
         var ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
             + hotspot
+        // 纯 5G + 小火箭：utun 是本机唯一非回环 IPv4 接口（pdp_ip0 也是本机接口）。
+        // 用 ldprobe 的 dual-stack + lo0 绑定技巧绕过沙盒对 62078 的限制，并把源地址
+        // 显式绑定为 utun / pdp 的本机地址，目标写 127.0.0.1，让 lockdownd 看到
+        // 10.9.0.1 或 10.77.112.226 这样的真实本机来源，而不是回环或虚构地址。
+        if let v = vpn.first {
+            ordered.append((name: "losrc-utun", ip: v.ip))
+        }
+        if let c = cellular.first {
+            ordered.append((name: "losrc-pdp", ip: c.ip))
+        }
         // 小火箭 + EMProxy 回环：VPN 的 utun 在线时，向 10.7.0.1:62078 发起普通 socket，
         // 经小火箭本地 WireGuard 节点送进 App 内 EMProxy，互换源目后以来源 10.7.0.1
         // 投递到本机 127.0.0.1:62078，绕过 iOS 27 对回环来源的拒绝。Wi-Fi/hotspot 优先。
@@ -110,7 +121,10 @@ enum DirectLockdownTransport {
                            timeoutMs: Int32 = 2500,
                            log: @escaping (String) -> Void) -> Int32? {
         if candidate.name == "emproxy" {
-            return openEMProxySocket(port: port, timeoutMs: max(timeoutMs, 4000), log: log)
+            return openEMProxySocket(ip: candidate.ip, port: port, timeoutMs: max(timeoutMs, 4000), log: log)
+        }
+        if candidate.name.hasPrefix("losrc") {
+            return openLoopbackSourceSocket(sourceIP: candidate.ip, name: candidate.name, port: port, timeoutMs: max(timeoutMs, 2500), log: log)
         }
         let fd = socket(AF_INET6, SOCK_STREAM, 0)
         guard fd >= 0 else {
@@ -176,7 +190,8 @@ enum DirectLockdownTransport {
 
     /// 普通 socket 连 10.7.0.1:port：被小火箭 TUN 截获后走本地 WireGuard 节点 → EMProxy，
     /// EMProxy 互换源目 IP，将连接以来源 10.7.0.1 投递到本机 127.0.0.1:port。
-    private static func openEMProxySocket(port: UInt16,
+    private static func openEMProxySocket(ip: String,
+                                          port: UInt16,
                                           timeoutMs: Int32,
                                           log: @escaping (String) -> Void) -> Int32? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -192,7 +207,7 @@ enum DirectLockdownTransport {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        inet_pton(AF_INET, "10.7.0.1", &addr.sin_addr)
+        inet_pton(AF_INET, ip, &addr.sin_addr)
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         let rc = withUnsafePointer(to: &addr) { pointer in
@@ -203,24 +218,106 @@ enum DirectLockdownTransport {
         if rc != 0 {
             let error = errno
             if error != EINPROGRESS && error != EWOULDBLOCK {
-                log("EMProxy socket connect 10.7.0.1:\(port) 失败 errno=\(error)")
+                log("EMProxy socket connect \(ip):\(port) 失败 errno=\(error)")
                 return nil
             }
             var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
             guard poll(&descriptor, 1, timeoutMs) > 0 else {
-                log("EMProxy socket poll 超时 10.7.0.1:\(port) errno=\(errno)")
+                log("EMProxy socket poll 超时 \(ip):\(port) errno=\(errno)")
                 return nil
             }
             var soError: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
-                log("EMProxy socket SO_ERROR=\(soError) 10.7.0.1:\(port)")
+                log("EMProxy socket SO_ERROR=\(soError) \(ip):\(port)")
                 return nil
             }
         }
         _ = fcntl(fd, F_SETFL, flags)
         ok = true
-        log("EMProxy socket 已连接 10.7.0.1:\(port) fd=\(fd)")
+        log("EMProxy socket 已连接 \(ip):\(port) fd=\(fd)")
+        return fd
+    }
+
+    /// 以本机 utun / pdp 地址为源，连到 127.0.0.1:port（ldprobe 的 dual-stack + lo0 沙盒绕过）。
+    private static func openLoopbackSourceSocket(sourceIP: String,
+                                                  name: String,
+                                                  port: UInt16,
+                                                  timeoutMs: Int32,
+                                                  log: @escaping (String) -> Void) -> Int32? {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            log("源地址直连 socket 创建失败 errno=\(errno)")
+            return nil
+        }
+        var ok = false
+        defer { if !ok { close(fd) } }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var v6only: Int32 = 0
+        guard setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            log("源地址直连 IPV6_V6ONLY 失败 errno=\(errno)")
+            return nil
+        }
+        var loIndex = if_nametoindex("lo0")
+        guard loIndex != 0,
+              setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &loIndex, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+            log("源地址直连 IPV6_BOUND_IF(lo0) 失败 errno=\(errno)")
+            return nil
+        }
+        var src = sockaddr_in6()
+        src.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        src.sin6_family = sa_family_t(AF_INET6)
+        let mappedSource = "::ffff:\(sourceIP)"
+        guard mappedSource.withCString({ inet_pton(AF_INET6, $0, &src.sin6_addr) }) == 1 else {
+            log("源地址直连无效源地址 \(sourceIP)")
+            return nil
+        }
+        let bindRC = withUnsafePointer(to: &src) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        guard bindRC == 0 else {
+            log("源地址直连 bind \(sourceIP) 失败 errno=\(errno)")
+            return nil
+        }
+        var dest = sockaddr_in6()
+        dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        dest.sin6_family = sa_family_t(AF_INET6)
+        dest.sin6_port = port.bigEndian
+        guard "::ffff:127.0.0.1".withCString({ inet_pton(AF_INET6, $0, &dest.sin6_addr) }) == 1 else {
+            log("源地址直连无效目标 127.0.0.1")
+            return nil
+        }
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &dest) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        if rc != 0 {
+            let error = errno
+            if error != EINPROGRESS && error != EWOULDBLOCK {
+                log("源地址直连 connect \(name) \(sourceIP)->127.0.0.1:\(port) 失败 errno=\(error)")
+                return nil
+            }
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&descriptor, 1, timeoutMs) > 0 else {
+                log("源地址直连 poll 超时 \(name) \(sourceIP)->127.0.0.1:\(port) errno=\(errno)")
+                return nil
+            }
+            var soError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
+                log("源地址直连 SO_ERROR=\(soError) \(name) \(sourceIP)->127.0.0.1:\(port)")
+                return nil
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        ok = true
+        log("源地址直连已连接 \(name) 源=\(sourceIP) -> 127.0.0.1:\(port) fd=\(fd)")
         return fd
     }
 }
