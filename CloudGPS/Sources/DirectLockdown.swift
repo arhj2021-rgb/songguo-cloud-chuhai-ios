@@ -116,8 +116,12 @@ enum DirectLockdownTransport {
         // 个人热点 bridge100 用本机地址经过 lo0 绑定会超时，单独先试直连自身 IPv4/IPv6。
         for item in hotspot {
             ordered.append((name: "bridge4-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge4if-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge4b-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6b-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6if-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge6v4if-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge6v4ifb-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6-\(item.name)", ip: item.ip))
         }
         ordered += hotspot
@@ -169,7 +173,7 @@ enum DirectLockdownTransport {
                            port: UInt16 = lockdownPort,
                            timeoutMs: Int32 = 2500,
                            log: @escaping (String) -> Void) -> Int32? {
-        if candidate.name.hasPrefix("bridge4-") || candidate.name.hasPrefix("bridge6") {
+        if candidate.name.hasPrefix("bridge4") || candidate.name.hasPrefix("bridge6") {
             let ipv6 = candidate.name.hasPrefix("bridge6")
             let mode: String
             let ifName: String
@@ -179,9 +183,21 @@ enum DirectLockdownTransport {
             } else if candidate.name.hasPrefix("bridge6if-") {
                 mode = "if"
                 ifName = String(candidate.name.dropFirst("bridge6if-".count))
+            } else if candidate.name.hasPrefix("bridge6v4ifb-") {
+                mode = "v4ifbind"
+                ifName = String(candidate.name.dropFirst("bridge6v4ifb-".count))
+            } else if candidate.name.hasPrefix("bridge6v4if-") {
+                mode = "v4if"
+                ifName = String(candidate.name.dropFirst("bridge6v4if-".count))
             } else if candidate.name.hasPrefix("bridge6-") {
                 mode = "plain"
                 ifName = String(candidate.name.dropFirst("bridge6-".count))
+            } else if candidate.name.hasPrefix("bridge4if-") {
+                mode = "v4if"
+                ifName = String(candidate.name.dropFirst("bridge4if-".count))
+            } else if candidate.name.hasPrefix("bridge4b-") {
+                mode = "v4ifbind"
+                ifName = String(candidate.name.dropFirst("bridge4b-".count))
             } else {
                 mode = "plain"
                 ifName = String(candidate.name.dropFirst("bridge4-".count))
@@ -292,6 +308,18 @@ enum DirectLockdownTransport {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        // IPV6_BOUND_IF 对 v4-mapped 地址不生效（仍走小火箭 utun 拿到 10.9.0.1），
+        // 改用 IPv4 层的 IP_BOUND_IF(25) 把路由强制压到 bridge100。
+        if mode == "v4if" || mode == "v4ifbind" {
+            var index = if_nametoindex(ifName)
+            let optIPBoundIf: Int32 = 25
+            guard index != 0,
+                  setsockopt(fd, IPPROTO_IP, optIPBoundIf, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+                log("热点直连 IP_BOUND_IF(\(ifName)) 失败 label=\(label) errno=\(errno)")
+                return nil
+            }
+            log("热点直连 IP_BOUND_IF(\(ifName)) ok label=\(label)")
+        }
         var rc: Int32 = -1
         if ipv6 {
             var v6only: Int32 = 0
@@ -304,7 +332,7 @@ enum DirectLockdownTransport {
                     return nil
                 }
                 log("热点直连 BOUND_IF(\(ifName)) ok label=\(label)")
-            } else if mode == "bind" {
+            } else if mode == "bind" || mode == "v4ifbind" {
                 var src = sockaddr_in6()
                 src.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
                 src.sin6_family = sa_family_t(AF_INET6)
@@ -334,6 +362,20 @@ enum DirectLockdownTransport {
                 }
             }
         } else {
+            if mode == "v4ifbind" {
+                var src = sockaddr_in()
+                src.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                src.sin_family = sa_family_t(AF_INET)
+                src.sin_port = 0
+                guard ip.withCString({ inet_pton(AF_INET, $0, &src.sin_addr) }) == 1 else { return nil }
+                let brc = withUnsafePointer(to: &src) { p in
+                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                log("热点直连 v4 bind source label=\(label) ip=\(ip) rc=\(brc) errno=\(errno)")
+                if brc != 0 { return nil }
+            }
             var dest = sockaddr_in()
             dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             dest.sin_family = sa_family_t(AF_INET)
@@ -379,6 +421,21 @@ enum DirectLockdownTransport {
                 var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
                 if inet_ntop(AF_INET6, &raw, &text, socklen_t(text.count)) != nil {
                     log("热点直连 本地源 \(String(cString: text)) port=\(UInt16(bigEndian: local.sin6_port)) label=\(label)")
+                }
+            }
+        } else {
+            var local = sockaddr_in()
+            var localLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let grc = withUnsafeMutablePointer(to: &local) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    getsockname(fd, $0, &localLen)
+                }
+            }
+            if grc == 0 {
+                var raw = local.sin_addr
+                var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &raw, &text, socklen_t(text.count)) != nil {
+                    log("热点直连 本地源 \(String(cString: text)) port=\(UInt16(bigEndian: local.sin_port)) label=\(label)")
                 }
             }
         }
