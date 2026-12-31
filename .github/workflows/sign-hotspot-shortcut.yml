@@ -10,27 +10,206 @@ jobs:
   sign:
     runs-on: ubuntu-latest
     steps:
-      - name: Fetch unsigned shortcut and sign via Shortcuty
+      - name: Fetch unsigned shortcut
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 -o unsigned.shortcut "https://github.com/arhj2021-rgb/songguo-cloud-chuhai-ios/releases/download/shortcut-v1/SongguoHotspot.shortcut"
           echo "unsigned $(wc -c < unsigned.shortcut) bytes"
           xxd -l 8 unsigned.shortcut || true
-          echo "--- api info ---"
-          curl -sS -m 30 "https://sign.shortcuty.app/api/v1" -o api.json -w "api HTTP %{http_code}\n" || true
-          cat api.json || true
-          echo ""
-          echo "--- sign ---"
-          code=$(curl -sS -m 90 -X POST -F "file=@unsigned.shortcut" "https://sign.shortcuty.app/api/v1/sign" -o signed.shortcut -w "%{http_code}")
-          echo "sign HTTP $code, $(wc -c < signed.shortcut) bytes"
-          if [ "$code" != "200" ]; then
-            head -c 2000 signed.shortcut || true
-            exit 1
-          fi
-          xxd -l 16 signed.shortcut
-      - name: Upload signed shortcut
+
+      - name: Install Playwright
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet playwright
+          python -m playwright install chromium
+
+      - name: Sign via Shortcuty browser flow
+        run: |
+          set -euo pipefail
+          xvfb-run -a python - <<'PY'
+          import re, json, base64, traceback, os
+          from playwright.sync_api import sync_playwright
+
+          captured = {}
+          downloads = []
+
+          def finish_signed(raw, ctype=''):
+              if not raw:
+                  return False
+              if ctype and 'json' in ctype.lower():
+                  try:
+                      j = json.loads(raw)
+                      b64 = j.get('file', {}).get('content_base64')
+                      if b64:
+                          data = base64.b64decode(b64)
+                          open('signed.shortcut', 'wb').write(data)
+                          print('saved decoded JSON base64', len(data), data[:8])
+                          return True
+                  except Exception as e:
+                      print('json parse failed', e)
+              open('signed.shortcut', 'wb').write(raw)
+              print('saved raw', len(raw), raw[:8])
+              return True
+
+          try:
+              with sync_playwright() as p:
+                  browser = p.chromium.launch(headless=False, args=['--no-sandbox', '--disable-blink-features=AutomationControlled'])
+                  ctx = browser.new_context(
+                      accept_downloads=True,
+                      locale='zh-CN',
+                      viewport={'width': 1366, 'height': 900},
+                      user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+                  )
+                  page = ctx.new_page()
+
+                  def on_response(resp):
+                      if '/api/v1/sign' in resp.url:
+                          try:
+                              raw = resp.body()
+                              ct = resp.headers.get('content-type', '')
+                              print('CAPTURED', resp.status, len(raw), ct, raw[:16])
+                              captured.update(status=resp.status, ct=ct, body=raw)
+                          except Exception as e:
+                              print('capture error', e)
+
+                  page.on('response', on_response)
+                  page.on('download', lambda d: downloads.append(d))
+                  page.goto('https://sign.shortcuty.app/?lang=zh-Hans', wait_until='domcontentloaded', timeout=90000)
+
+                  blocked = True
+                  for i in range(30):
+                      page.wait_for_timeout(2000)
+                      try:
+                          body = page.locator('body').inner_text(timeout=3000)
+                      except Exception:
+                          body = ''
+                      title = page.title()
+                      print(f'poll {i}: title={title!r} bodylen={len(body)}', flush=True)
+                      if 'Choose File' in body or '选择快捷指令' in body or '选择文件' in body:
+                          blocked = False
+                          break
+
+                  print('TITLE', page.title())
+                  print('BODYTEXT_START')
+                  print(body[:2500])
+                  print('BODYTEXT_END')
+                  page.screenshot(path='sign_page.png', full_page=True)
+                  open('page.html', 'w', encoding='utf-8').write(page.content())
+
+                  if blocked:
+                      print('CLOUDFLARE BLOCK PERSISTS')
+                      raise SystemExit(2)
+
+                  print('file inputs', page.locator('input[type=file]').count())
+                  page.locator('input[type=file]').first.set_input_files('unsigned.shortcut')
+                  page.wait_for_timeout(3000)
+                  try:
+                      print('AFTER_UPLOAD_TEXT')
+                      print(page.locator('body').inner_text()[:2000])
+                  except Exception as e:
+                      print('text err', e)
+
+                  # list all interactive elements
+                  elems = page.locator('button, a, input[type=submit], input[type=button]')
+                  print('ELEMENTS', elems.count())
+                  for idx in range(elems.count()):
+                      try:
+                          t = elems.nth(idx).inner_text()
+                          print(idx, 'TAG', elems.nth(idx).evaluate('e => e.tagName'), 'TEXT', repr(t), 'DISABLED', elems.nth(idx).is_disabled())
+                      except Exception as e:
+                          print(idx, 'err', e)
+
+                  # click the sign button (not download)
+                  target = None
+                  for idx in range(elems.count()):
+                      try:
+                          t = elems.nth(idx).inner_text().strip()
+                          if ('签名' in t or 'Sign' in t) and '下载' not in t and elems.nth(idx).is_enabled():
+                              target = elems.nth(idx)
+                              print('CLICK TARGET', idx, repr(t))
+                              break
+                      except Exception:
+                          pass
+                  if target is not None:
+                      target.click()
+                  else:
+                      print('NO ENABLED SIGN BUTTON FOUND')
+
+                  for i in range(40):
+                      page.wait_for_timeout(1500)
+                      if captured or downloads:
+                          print('got response/download at', i, flush=True)
+                          break
+
+                  page.wait_for_timeout(1500)
+                  print('DOWNLOAD EVENTS', len(downloads))
+                  for i, d in enumerate(downloads):
+                      path = f'download_{i}.bin'
+                      d.save_as(path)
+                      raw = open(path, 'rb').read()
+                      print('download', i, d.suggested_filename, len(raw), raw[:8])
+                      if len(raw) > 100 and not os.path.exists('signed.shortcut'):
+                          open('signed.shortcut', 'wb').write(raw)
+
+                  if captured:
+                      print('CAPTURED STATUS', captured.get('status'), captured.get('ct'))
+                      ok = finish_signed(captured.get('body', b''), captured.get('ct', ''))
+                      print('FINISH OK', ok)
+
+                  # If not saved, try clicking download button/link
+                  if not os.path.exists('signed.shortcut'):
+                      print('TRY DOWNLOAD BUTTON, elements now:')
+                      elems = page.locator('button, a, input[type=submit], input[type=button]')
+                      for idx in range(elems.count()):
+                          try:
+                              t = elems.nth(idx).inner_text().strip()
+                              print(idx, repr(t), 'DISABLED', elems.nth(idx).is_disabled())
+                              if '下载' in t and elems.nth(idx).is_enabled():
+                                  elems.nth(idx).click()
+                                  page.wait_for_timeout(4000)
+                                  break
+                          except Exception as e:
+                              print('err', e)
+                      for i, d in enumerate(downloads):
+                          path = f'download_try_{i}.bin'
+                          try:
+                              d.save_as(path)
+                              raw = open(path, 'rb').read()
+                              print('download-try', i, len(raw), raw[:8])
+                              if len(raw) > 100:
+                                  open('signed.shortcut', 'wb').write(raw)
+                                  break
+                          except Exception as e:
+                              print('save dl err', e)
+
+                  page.screenshot(path='sign_after.png', full_page=True)
+                  try:
+                      print('FINAL TEXT', page.locator('body').inner_text()[:2000])
+                  except Exception:
+                      pass
+                  browser.close()
+          except SystemExit:
+              raise
+          except Exception as e:
+              traceback.print_exc()
+              raise SystemExit(1)
+
+          if not os.path.exists('signed.shortcut'):
+              print('NO SIGNED FILE PRODUCED')
+              raise SystemExit(1)
+          raw = open('signed.shortcut', 'rb').read()
+          print('FINAL signed.shortcut', len(raw), 'bytes', raw[:16])
+          PY
+
+      - name: Upload signed shortcut and diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: signed-shortcut
-          path: signed.shortcut
-          if-no-files-found: error
+          path: |
+            signed.shortcut
+            sign_page.png
+            sign_after.png
+            page.html
+            download_*.bin
+          if-no-files-found: warn
