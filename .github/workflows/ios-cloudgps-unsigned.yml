@@ -92,7 +92,15 @@ jobs:
           EOF
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          rm -rf /tmp/xcodegen
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          sudo mkdir -p /usr/local/share
+          sudo cp /tmp/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+          sudo cp -R /tmp/xcodegen/share/xcodegen /usr/local/share/
+          xcodegen --version
 
       - name: Generate Xcode project
         working-directory: CloudGPS
