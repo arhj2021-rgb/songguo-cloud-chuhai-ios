@@ -17,7 +17,12 @@ enum DirectLockdownTransport {
     struct Candidate: Equatable {
         let name: String
         let ip: String
-        var role: String { name.hasPrefix("bridge") ? "个人热点" : "Wi-Fi" }
+        var role: String {
+            if name.hasPrefix("bridge") { return "个人热点" }
+            if name.hasPrefix("utun") { return "小火箭隧道" }
+            if name.hasPrefix("pdp") { return "蜂窝网络" }
+            return "Wi-Fi"
+        }
     }
 
     private static let cacheLock = NSLock()
@@ -48,11 +53,15 @@ enum DirectLockdownTransport {
             guard let addr = entry.ifa_addr,
                   addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
             let name = String(cString: entry.ifa_name)
-            guard (name.hasPrefix("en") || name.hasPrefix("bridge")), !name.hasPrefix("ap") else { continue }
+            let isOnLink = (name.hasPrefix("en") || name.hasPrefix("bridge")) && !name.hasPrefix("ap")
+            // 5G 场景没有 Wi-Fi：小火箭开启时 utun* 有本机 IPv4，纯蜂窝走 pdp_ip0。
+            // 这两类接口都是点对点接口，单独放开 IFF_POINTOPOINT 过滤做候选兜底。
+            let isFallback = name.hasPrefix("utun") || name.hasPrefix("pdp")
+            guard isOnLink || isFallback else { continue }
             let flags = entry.ifa_flags
             guard flags & UInt32(IFF_UP) != 0,
-                  flags & UInt32(IFF_LOOPBACK) == 0,
-                  flags & UInt32(IFF_POINTOPOINT) == 0 else { continue }
+                  flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            if isOnLink && flags & UInt32(IFF_POINTOPOINT) != 0 { continue }
 
             var sin = sockaddr_in()
             withUnsafeMutableBytes(of: &sin) { dst in
@@ -69,9 +78,13 @@ enum DirectLockdownTransport {
 
         let wifi = found.filter { $0.name.hasPrefix("en") }
         let hotspot = found.filter { $0.name.hasPrefix("bridge") }
+        let vpn = found.filter { $0.name.hasPrefix("utun") }
+        let cellular = found.filter { $0.name.hasPrefix("pdp") }
         let ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
             + hotspot
+            + vpn
+            + cellular
         return ordered.map { Candidate(name: $0.name, ip: $0.ip) }
     }
 
