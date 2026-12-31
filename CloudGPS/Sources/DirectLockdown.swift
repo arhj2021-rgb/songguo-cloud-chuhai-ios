@@ -1,0 +1,464 @@
+import Darwin
+import Foundation
+import IDevice
+
+/// 免 VPN 的本机 lockdownd 直连通道（iOS 26.4+ / 27）。
+///
+/// 思路来自 zhosix/ldprobe 公开的技术说明，Swift 结构参考了 MIT 许可的
+/// soci-art/3uFPSync-iOS `DirectLockdownTransport` / `DirectTunnel` 实现：
+/// 用 AF_INET6 双栈 socket，绑定 lo0 绕过沙盒对 62078 的限制，目标写成本机
+/// Wi-Fi（en*）或个人热点桥（bridge*）的 IPv4 映射地址，让 lockdownd 看到的
+/// 来源是真实网卡地址而不是 127.0.0.1。之后用 classic lockdown 配对记录建立
+/// 会话，拉起 CoreDeviceProxy 拿到 RSD adapter + handshake，后续 DVT 改定位
+/// 与原来的 RPPairing 路线完全一致。
+enum DirectLockdownTransport {
+    static let lockdownPort: UInt16 = 62078
+
+    struct Candidate: Equatable {
+        let name: String
+        let ip: String
+        var role: String { name.hasPrefix("bridge") ? "个人热点" : "Wi-Fi" }
+    }
+
+    private static let cacheLock = NSLock()
+    private static var cached: [Candidate] = []
+    private static var cacheDate = Date.distantPast
+
+    static func candidates() -> [Candidate] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if Date().timeIntervalSince(cacheDate) < 1.5 { return cached }
+        let fresh = discover()
+        cached = fresh
+        cacheDate = Date()
+        return fresh
+    }
+
+    private static func discover() -> [Candidate] {
+        var found: [(name: String, ip: String)] = []
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifap) == 0, let first = ifap else { return [] }
+        defer { freeifaddrs(ifap) }
+
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let pointer = cursor {
+            let entry = pointer.pointee
+            defer { cursor = entry.ifa_next }
+
+            guard let addr = entry.ifa_addr,
+                  addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            let name = String(cString: entry.ifa_name)
+            guard (name.hasPrefix("en") || name.hasPrefix("bridge")), !name.hasPrefix("ap") else { continue }
+            let flags = entry.ifa_flags
+            guard flags & UInt32(IFF_UP) != 0,
+                  flags & UInt32(IFF_LOOPBACK) == 0,
+                  flags & UInt32(IFF_POINTOPOINT) == 0 else { continue }
+
+            var sin = sockaddr_in()
+            withUnsafeMutableBytes(of: &sin) { dst in
+                let length = min(Int(addr.pointee.sa_len), dst.count)
+                dst.copyBytes(from: UnsafeRawBufferPointer(start: UnsafeRawPointer(addr), count: length))
+            }
+            var raw = sin.sin_addr
+            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &raw, &text, socklen_t(text.count)) != nil else { continue }
+            let ip = String(cString: text)
+            guard !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), ip != "0.0.0.0" else { continue }
+            found.append((name, ip))
+        }
+
+        let wifi = found.filter { $0.name.hasPrefix("en") }
+        let hotspot = found.filter { $0.name.hasPrefix("bridge") }
+        let ordered = wifi.filter { $0.name == "en0" }
+            + wifi.filter { $0.name != "en0" }
+            + hotspot
+        return ordered.map { Candidate(name: $0.name, ip: $0.ip) }
+    }
+
+    static var isAvailable: Bool { !candidates().isEmpty }
+
+    /// 打开到本机 port 的直连 socket（调用方负责 close）。
+    static func openSocket(from candidate: Candidate,
+                           port: UInt16 = lockdownPort,
+                           timeoutMs: Int32 = 2500,
+                           log: @escaping (String) -> Void) -> Int32? {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            log("直连 socket(AF_INET6) 失败 errno=\(errno)")
+            return nil
+        }
+        var ok = false
+        defer { if !ok { close(fd) } }
+
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+        var v6only: Int32 = 0
+        guard setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            log("直连 socket IPV6_V6ONLY 失败 errno=\(errno)")
+            return nil
+        }
+
+        var loIndex = if_nametoindex("lo0")
+        guard loIndex != 0,
+              setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &loIndex, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+            log("直连 socket IPV6_BOUND_IF(lo0) 失败 errno=\(errno)")
+            return nil
+        }
+
+        var dest = sockaddr_in6()
+        dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        dest.sin6_family = sa_family_t(AF_INET6)
+        dest.sin6_port = port.bigEndian
+        let mapped = "::ffff:\(candidate.ip)"
+        guard mapped.withCString({ inet_pton(AF_INET6, $0, &dest.sin6_addr) }) == 1 else { return nil }
+
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &dest) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        if rc != 0 {
+            let error = errno
+            if error != EINPROGRESS && error != EWOULDBLOCK {
+                log("直连 socket connect \(candidate.name) \(candidate.ip):\(port) 失败 errno=\(error)")
+                return nil
+            }
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&descriptor, 1, timeoutMs) > 0 else {
+                log("直连 socket poll 超时 \(candidate.name) \(candidate.ip):\(port) errno=\(errno)")
+                return nil
+            }
+            var soError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
+                log("直连 socket SO_ERROR=\(soError) \(candidate.name) \(candidate.ip):\(port)")
+                return nil
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        ok = true
+        log("直连 socket 已连接 \(candidate.name) \(candidate.ip):\(port) fd=\(fd)")
+        return fd
+    }
+}
+
+struct DirectTunnelError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+struct DirectTunnelHandles {
+    let adapter: OpaquePointer
+    let handshake: OpaquePointer
+    let heartbeat: DirectHeartbeat?
+}
+
+/// 通过本机 lockdownd 直连建立 RSD 隧道（不依赖 Shadowrocket / 回环 VPN）。
+enum DirectTunnel {
+    private static let classicKeys: [String] = [
+        "HostID", "SystemBUID", "HostCertificate", "HostPrivateKey",
+        "RootCertificate", "RootPrivateKey", "DeviceCertificate",
+        "EscrowBag", "WiFiMACAddress"
+    ]
+
+    static func looksLikeClassicPairing(_ data: Data) -> Bool {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dictionary = plist as? [String: Any] else { return false }
+        return classicKeys.allSatisfy { dictionary[$0] != nil }
+    }
+
+    static func open(classicPairing data: Data,
+                     log: @escaping (String) -> Void) throws -> DirectTunnelHandles {
+        let filtered = filteredClassicData(from: data)
+        var pairRecord: OpaquePointer?
+        let parseError: UnsafeMutablePointer<IdeviceFfiError>? = filtered.withUnsafeBytes { buffer in
+            idevice_pairing_file_from_bytes(buffer.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                            UInt(filtered.count), &pairRecord)
+        }
+        if let error = take(parseError, "无法解析 classic lockdown 配对记录") {
+            throw error
+        }
+        guard let pairRecord else {
+            throw DirectTunnelError(message: "classic lockdown 配对记录为空")
+        }
+        defer { idevice_pairing_file_free(pairRecord) }
+
+        let candidates = DirectLockdownTransport.candidates()
+        guard !candidates.isEmpty else {
+            throw DirectTunnelError(message: "没有可用的 Wi-Fi 或个人热点地址，无法建立本机直连（请连接 Wi-Fi 或打开个人热点）")
+        }
+        log("直连配对：候选接口 " + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
+
+        var lastFailure: Error?
+        for candidate in candidates {
+            log("直连配对：尝试通过 \(candidate.name)（\(candidate.ip)）连接 lockdownd")
+            guard let fd = DirectLockdownTransport.openSocket(from: candidate, log: log) else {
+                log("直连配对：\(candidate.name) 无法连接 62078")
+                continue
+            }
+            do {
+                let handles = try openOver(candidate: candidate, lockdownFD: fd, pairRecord: pairRecord, log: log)
+                log("直连配对：已通过 \(candidate.name) 建立 CoreDeviceProxy 隧道")
+                return handles
+            } catch {
+                lastFailure = error
+                log("直连配对：\(candidate.name) 失败：\(error.localizedDescription)")
+            }
+        }
+        throw DirectTunnelError(message: lastFailure?.localizedDescription ?? "直连配对失败：lockdownd 没有接受任何本机地址")
+    }
+
+    private static func filteredClassicData(from data: Data) -> Data {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dictionary = plist as? [String: Any] else { return data }
+        let allowed = Set(classicKeys + ["UDID"])
+        let filtered = dictionary.filter { allowed.contains($0.key) }
+        guard filtered.count >= classicKeys.count,
+              let merged = try? PropertyListSerialization.data(fromPropertyList: filtered, format: .xml, options: 0) else {
+            return data
+        }
+        return merged
+    }
+
+    private static func openOver(candidate: DirectLockdownTransport.Candidate,
+                                 lockdownFD: Int32,
+                                 pairRecord: OpaquePointer,
+                                 log: @escaping (String) -> Void) throws -> DirectTunnelHandles {
+        var openFds = [lockdownFD]
+        func closeOpenFds() {
+            for fd in openFds { close(fd) }
+            openFds.removeAll()
+        }
+
+        func makeIdevice(from fd: Int32) throws -> OpaquePointer {
+            var device: OpaquePointer?
+            var error: UnsafeMutablePointer<IdeviceFfiError>?
+            "songguo".withCString { label in
+                error = idevice_from_fd(fd, label, &device)
+            }
+            if let error = take(error, "idevice_from_fd 失败") { throw error }
+            guard let device else { throw DirectTunnelError(message: "idevice 句柄为空") }
+            return device
+        }
+
+        var client: OpaquePointer?
+        do {
+            let device = try makeIdevice(from: lockdownFD)
+            if let error = take(lockdownd_new(device, &client), "lockdownd_new 失败") { throw error }
+        } catch {
+            closeOpenFds()
+            throw error
+        }
+        guard let client else {
+            closeOpenFds()
+            throw DirectTunnelError(message: "lockdownd 句柄为空")
+        }
+        defer { lockdownd_client_free(client) }
+
+        if let error = take(lockdownd_start_session(client, pairRecord), "lockdownd_start_session 失败") {
+            closeOpenFds()
+            throw error
+        }
+
+        func startService(_ name: String) throws -> OpaquePointer {
+            var port: UInt16 = 0
+            var usesTLS = false
+            var startError: UnsafeMutablePointer<IdeviceFfiError>?
+            name.withCString { identifier in
+                startError = lockdownd_start_service(client, identifier, &port, &usesTLS)
+            }
+            if let error = take(startError, "lockdownd_start_service(\(name)) 失败") { throw error }
+            log("直连配对：服务 \(name) 端口=\(port) TLS=\(usesTLS)")
+            guard let fd = DirectLockdownTransport.openSocket(from: candidate, port: port, log: log) else {
+                throw DirectTunnelError(message: "\(name) 无法连接端口 \(port)")
+            }
+            openFds.append(fd)
+            let device = try makeIdevice(from: fd)
+            if usesTLS {
+                if let error = take(idevice_start_session(device, pairRecord, false), "\(name) TLS 会话失败") {
+                    idevice_free(device)
+                    throw error
+                }
+            }
+            return device
+        }
+
+        var heartbeat: DirectHeartbeat?
+        do {
+            var heartbeatClient: OpaquePointer?
+            let heartbeatDevice = try startService("com.apple.mobile.heartbeat")
+            if let error = take(heartbeat_new(heartbeatDevice, &heartbeatClient), "heartbeat_new 失败") { throw error }
+            if let heartbeatClient {
+                let started = DirectHeartbeat(client: heartbeatClient, log: log)
+                let answered = started.waitUntilAnswered(timeout: 5)
+                log("直连配对：heartbeat 已启动 answered=\(answered)")
+                heartbeat = started
+            } else {
+                log("直连配对：heartbeat 句柄为空，继续尝试 CoreDeviceProxy")
+            }
+        } catch {
+            log("直连配对：heartbeat 启动失败（\(error.localizedDescription)），继续尝试 CoreDeviceProxy")
+        }
+
+        func cleanupFailure(_ error: Error) -> Error {
+            heartbeat?.stop()
+            closeOpenFds()
+            return error
+        }
+
+        var proxy: OpaquePointer?
+        do {
+            let proxyDevice = try startService("com.apple.internal.devicecompute.CoreDeviceProxy")
+            if let error = take(core_device_proxy_new(proxyDevice, &proxy), "core_device_proxy_new 失败") { throw error }
+        } catch {
+            throw cleanupFailure(error)
+        }
+        guard let proxy else {
+            throw cleanupFailure(DirectTunnelError(message: "CoreDeviceProxy 句柄为空"))
+        }
+        var proxyOwned = true
+        defer { if proxyOwned { core_device_proxy_free(proxy) } }
+
+        var rsdPort: UInt16 = 0
+        if let error = take(core_device_proxy_get_server_rsd_port(proxy, &rsdPort), "CoreDeviceProxy 未返回 RSD 端口") {
+            throw cleanupFailure(error)
+        }
+        log("直连配对：CoreDeviceProxy RSD 端口=\(rsdPort)")
+
+        var adapter: OpaquePointer?
+        proxyOwned = false
+        if let error = take(core_device_proxy_create_tcp_adapter(proxy, &adapter), "CoreDeviceProxy 创建 TCP 适配器失败") {
+            throw cleanupFailure(error)
+        }
+        guard let adapter else {
+            throw cleanupFailure(DirectTunnelError(message: "CoreDeviceProxy 适配器为空"))
+        }
+        var adapterOwned = true
+        defer { if adapterOwned { adapter_free(adapter) } }
+
+        log("直连配对：adapter_connect 端口=\(rsdPort)")
+        var stream: OpaquePointer?
+        if let error = take(adapter_connect(adapter, rsdPort, &stream), "RSD adapter_connect 失败") {
+            throw cleanupFailure(error)
+        }
+        guard let stream else {
+            throw cleanupFailure(DirectTunnelError(message: "RSD 数据流为空"))
+        }
+
+        log("直连配对：开始 rsd_handshake_new")
+        var handshake: OpaquePointer?
+        if let error = take(rsd_handshake_new(stream, &handshake), "RSD handshake 失败") {
+            throw cleanupFailure(error)
+        }
+        log("直连配对：rsd_handshake_new 成功")
+        guard let handshake else {
+            throw cleanupFailure(DirectTunnelError(message: "RSD handshake 为空"))
+        }
+
+        adapterOwned = false
+        closeOpenFds()
+        return DirectTunnelHandles(adapter: adapter, handshake: handshake, heartbeat: heartbeat)
+    }
+
+    private static func take(_ error: UnsafeMutablePointer<IdeviceFfiError>?,
+                             _ fallback: String) -> DirectTunnelError? {
+        guard let error else { return nil }
+        let detail = error.pointee.message.map { String(cString: $0) } ?? fallback
+        let code = error.pointee.code
+        let sub = error.pointee.sub_code
+        idevice_error_free(error)
+        let codes = sub != 0 ? "\(code)/\(sub)" : "\(code)"
+        return DirectTunnelError(message: "\(detail)（错误码 \(codes)）")
+    }
+}
+
+/// 回应 lockdownd 的 Marco/Polo 心跳，保持 CoreDeviceProxy 隧道不被系统回收。
+final class DirectHeartbeat {
+    private let client: OpaquePointer
+    private let log: (String) -> Void
+    private let condition = NSCondition()
+    private var answered = false
+    private var stopped = false
+
+    init(client: OpaquePointer, log: @escaping (String) -> Void) {
+        self.client = client
+        self.log = log
+        let thread = Thread { [self] in run() }
+        thread.name = "songguo.direct-heartbeat"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    var isAnswering: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return answered && !stopped
+    }
+
+    func waitUntilAnswered(timeout: TimeInterval) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        condition.lock()
+        defer { condition.unlock() }
+        while !answered, !stopped {
+            if !condition.wait(until: deadline) { break }
+        }
+        return answered
+    }
+
+    func stop() {
+        condition.lock()
+        stopped = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    private var isStopped: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return stopped
+    }
+
+    private func run() {
+        defer {
+            heartbeat_client_free(client)
+            condition.lock()
+            stopped = true
+            condition.broadcast()
+            condition.unlock()
+        }
+        var wait: UInt64 = 15
+        while !isStopped {
+            var interval: UInt64 = 0
+            let error = heartbeat_get_marco(client, wait, &interval)
+            if let error {
+                let code = error.pointee.code
+                let detail = error.pointee.message.map { String(cString: $0) } ?? "heartbeat"
+                idevice_error_free(error)
+                if isStopped { return }
+                if code == 100 {
+                    usleep(500_000)
+                    continue
+                }
+                log("直连配对 heartbeat 结束：\(detail)")
+                return
+            }
+            if isStopped { return }
+            if let error = heartbeat_send_polo(client) {
+                let detail = error.pointee.message.map { String(cString: $0) } ?? "polo"
+                idevice_error_free(error)
+                log("直连配对 heartbeat 回复失败：\(detail)")
+                return
+            }
+            wait = interval + 5
+            condition.lock()
+            answered = true
+            condition.broadcast()
+            condition.unlock()
+        }
+    }
+
+    deinit { stop() }
+}

@@ -43,6 +43,7 @@ final class LocalGPSController: @unchecked Sendable {
 
     private var adapter: OpaquePointer?
     private var handshake: OpaquePointer?
+    private var heartbeat: DirectHeartbeat?
     private var server: OpaquePointer?
     private var location: OpaquePointer?
 
@@ -73,10 +74,15 @@ final class LocalGPSController: @unchecked Sendable {
 
     private var supportPairingURL: URL { supportDir.appendingPathComponent("rppairing.plist") }
     private var documentsPairingURL: URL { documentsDir.appendingPathComponent("rppairing.plist") }
+    private var supportClassicPairingURL: URL { supportDir.appendingPathComponent("classic_pair.plist") }
+    private var documentsClassicPairingURL: URL { documentsDir.appendingPathComponent("classic_pair.plist") }
 
     var hasPairingFile: Bool {
         let fm = FileManager.default
-        return fm.fileExists(atPath: supportPairingURL.path) || fm.fileExists(atPath: documentsPairingURL.path)
+        return fm.fileExists(atPath: supportPairingURL.path)
+            || fm.fileExists(atPath: documentsPairingURL.path)
+            || fm.fileExists(atPath: supportClassicPairingURL.path)
+            || fm.fileExists(atPath: documentsClassicPairingURL.path)
     }
 
     /// 本机配对文件的 SHA-256：用作云端一对一匹配凭证（不暴露私钥也无需硬件 UDID）。
@@ -119,23 +125,36 @@ final class LocalGPSController: @unchecked Sendable {
         _ = SecItemDelete(keychainQuery(account) as CFDictionary)
     }
 
-    /// Windows 首次配对时把 rppairing.plist 推进 App 的 Documents，这里自动收编到 Application Support。
+    /// Windows 首次配对时把 rppairing.plist / classic_pair.plist 推进 App 的 Documents，
+    /// 这里自动收编到 Application Support。
     @discardableResult
     func adoptPairingFileIfNeeded() -> Bool {
         let fm = FileManager.default
-        guard let dropped = try? Data(contentsOf: documentsPairingURL), !dropped.isEmpty else {
-            return fm.fileExists(atPath: supportPairingURL.path)
+        func adopt(documents: URL, support: URL) {
+            guard let dropped = try? Data(contentsOf: documents), !dropped.isEmpty else { return }
+            if let current = try? Data(contentsOf: support), current == dropped { return }
+            do {
+                try dropped.write(to: support, options: .atomic)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: support.path)
+            } catch {
+                NSLog("SONGGUO_PAIR adopt failed: \(error.localizedDescription)")
+            }
         }
-        if let current = try? Data(contentsOf: supportPairingURL), current == dropped {
-            return true
+        adopt(documents: documentsClassicPairingURL, support: supportClassicPairingURL)
+        adopt(documents: documentsPairingURL, support: supportPairingURL)
+        return fm.fileExists(atPath: supportPairingURL.path)
+            || fm.fileExists(atPath: supportClassicPairingURL.path)
+    }
+
+    /// classic lockdown 配对记录（含 HostID/HostCertificate/HostPrivateKey/EscrowBag）。
+    private func loadClassicPairing() -> Data? {
+        _ = adoptPairingFileIfNeeded()
+        for url in [documentsClassicPairingURL, supportClassicPairingURL] {
+            if let data = try? Data(contentsOf: url), !data.isEmpty, DirectTunnel.looksLikeClassicPairing(data) {
+                return data
+            }
         }
-        do {
-            try dropped.write(to: supportPairingURL, options: .atomic)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: supportPairingURL.path)
-            return true
-        } catch {
-            return fm.fileExists(atPath: supportPairingURL.path)
-        }
+        return nil
     }
 
     /// 从云端备份恢复配对文件（App 重装后无需再找 Windows）。
@@ -425,8 +444,13 @@ final class LocalGPSController: @unchecked Sendable {
         do {
             try await setLocationFlow(latitude: latitude, longitude: longitude)
         } catch {
-            // 5G 下不能靠新 TCP 探测判断通道死活，失败时保留现有 RPPairing 长连接；
-            // 只有当前确实能新建回环连接（例如切回 Wi‑Fi）时才整条重建再试。
+            // 有 classic 配对记录时走免 VPN 的本机直连：失败后整条重建重试一次；
+            // 没有 classic 记录才退回旧的回环 RPPairing 路线。
+            if loadClassicPairing() != nil {
+                resetLink()
+                try await setLocationFlow(latitude: latitude, longitude: longitude)
+                return
+            }
             let (ok, _) = await probeLoopback()
             if ok {
                 resetLink()
@@ -459,6 +483,11 @@ final class LocalGPSController: @unchecked Sendable {
         do {
             try await restoreRealLocationFlow()
         } catch {
+            if loadClassicPairing() != nil {
+                resetLink()
+                try await restoreRealLocationFlow()
+                return
+            }
             let (ok, _) = await probeLoopback()
             if ok {
                 resetLink()
@@ -489,19 +518,34 @@ final class LocalGPSController: @unchecked Sendable {
         // 不关闭 RPPairing 长连接：恢复真实定位后通常还要继续改位置，断了就得重新找 Wi‑Fi 建链。
     }
 
-    /// 优先复用已建立的 RPPairing 长连接；只有尚未建立时才探测 10.7.0.1:49152。
+    /// 优先用 classic 配对记录走免 VPN 的本机 lockdownd 直连（Wi‑Fi / 个人热点）；
+    /// 没有 classic 记录时才退回旧的回环 RPPairing 路线。
     private func ensureLoopbackLink() async throws -> Data {
+        if adapter != nil { return Data() }
+        if let classic = loadClassicPairing() {
+            NSLog("SONGGUO_DIRECT classic pairing found, opening direct lockdown tunnel")
+            try await run(Timeout.tunnel, "建立本机直连隧道") { try self.openDirectTunnelLocked(classic) }
+            return Data()
+        }
         let pairing = try loadPairing()
-        if adapter != nil { return pairing }
         _ = RPPairingRelay.shared.startIfNeeded()
         let (ok, msg) = await probeLoopback()
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
-                message: "本机中继 \(host):\(port) 失败：\(msg)。请确认 Shadowrocket 已连接并打开「代理共享 127.0.0.1:1082」，WG 子网 IP 为 127.0.0.1/32")
+                message: "本机中继 \(host):\(port) 失败：\(msg)。请确认已把 Windows 首次配对生成的 classic_pair.plist 推入 App，或 Shadowrocket 回环已就绪")
         }
         try await openTunnelIfNeeded(pairing: pairing)
         return pairing
+    }
+
+    private func openDirectTunnelLocked(_ classic: Data) throws {
+        closeLocked()
+        let handles = try DirectTunnel.open(classicPairing: classic) { NSLog("SONGGUO_DIRECT %@", $0) }
+        adapter = handles.adapter
+        handshake = handles.handshake
+        heartbeat = handles.heartbeat
+        NSLog("SONGGUO_DIRECT tunnel ready heartbeat=\(handles.heartbeat != nil)")
     }
 
     // MARK: - Device link
@@ -754,11 +798,13 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private func closeLocked() {
-        let (location, server, handshake, adapter) = (self.location, self.server, self.handshake, self.adapter)
+        let (location, server, handshake, adapter, heartbeat) = (self.location, self.server, self.handshake, self.adapter, self.heartbeat)
         self.location = nil
         self.server = nil
         self.handshake = nil
         self.adapter = nil
+        self.heartbeat = nil
+        heartbeat?.stop()
         DispatchQueue.global(qos: .utility).async {
             if let location { location_simulation_free(location) }
             if let server { remote_server_free(server) }
