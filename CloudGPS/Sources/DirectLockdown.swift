@@ -120,6 +120,7 @@ enum DirectLockdownTransport {
             ordered.append((name: "bridge4b-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6b-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6if-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge6ifb-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6v4if-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6v4ifb-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6-\(item.name)", ip: item.ip))
@@ -183,6 +184,9 @@ enum DirectLockdownTransport {
             } else if candidate.name.hasPrefix("bridge6if-") {
                 mode = "if"
                 ifName = String(candidate.name.dropFirst("bridge6if-".count))
+            } else if candidate.name.hasPrefix("bridge6ifb-") {
+                mode = "ifbind"
+                ifName = String(candidate.name.dropFirst("bridge6ifb-".count))
             } else if candidate.name.hasPrefix("bridge6v4ifb-") {
                 mode = "v4ifbind"
                 ifName = String(candidate.name.dropFirst("bridge6v4ifb-".count))
@@ -324,7 +328,7 @@ enum DirectLockdownTransport {
         if ipv6 {
             var v6only: Int32 = 0
             _ = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size))
-            if mode == "if" {
+            if mode == "if" || mode == "ifbind" {
                 var index = if_nametoindex(ifName)
                 guard index != 0,
                       setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
@@ -332,7 +336,8 @@ enum DirectLockdownTransport {
                     return nil
                 }
                 log("热点直连 BOUND_IF(\(ifName)) ok label=\(label)")
-            } else if mode == "bind" || mode == "v4ifbind" {
+            }
+            if mode == "bind" || mode == "v4ifbind" || mode == "ifbind" {
                 var src = sockaddr_in6()
                 src.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
                 src.sin6_family = sa_family_t(AF_INET6)
