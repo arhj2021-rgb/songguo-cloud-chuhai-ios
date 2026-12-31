@@ -59,7 +59,8 @@ enum DirectLockdownTransport {
             if addr.pointee.sa_family == sa_family_t(AF_INET6) {
                 // awdl0 / llw0 是常开的非点对点无线接口，带 IPv6 链路本地地址。
                 // 纯 5G 下它可能成为除个人热点外唯一可用的非点对点接口。
-                guard name == "awdl0" || name == "llw0" else { continue }
+                // 个人热点打开后 bridge100 也可能带链路本地 IPv6，一并作为原生 IPv6 候选。
+                guard name == "awdl0" || name == "llw0" || name.hasPrefix("bridge") else { continue }
                 let flags = entry.ifa_flags
                 guard flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
                 var sin6 = sockaddr_in6()
@@ -124,6 +125,11 @@ enum DirectLockdownTransport {
             ordered.append((name: "bridge6v4if-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6v4ifb-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge6pkt-\(item.name)", ip: item.ip))
+        }
+        let bridgeV6 = foundV6.filter { $0.name.hasPrefix("bridge") }
+        for item in bridgeV6 {
+            ordered.append((name: "bridge6ll-\(item.name)", ip: item.ip))
         }
         ordered += hotspot
         // 纯 5G 没有热点时的尝试：awdl0 / llw0 链路本地 IPv6（非点对点、非回环）。
@@ -174,11 +180,19 @@ enum DirectLockdownTransport {
                            port: UInt16 = lockdownPort,
                            timeoutMs: Int32 = 2500,
                            log: @escaping (String) -> Void) -> Int32? {
+        if candidate.name.hasPrefix("bridge6ll-") {
+            let ifName = String(candidate.name.dropFirst("bridge6ll-".count))
+            return openLinkLocalV6Socket(label: candidate.name, interface: ifName, ip: candidate.ip,
+                                         mode: "if", port: port, timeoutMs: 1500, log: log)
+        }
         if candidate.name.hasPrefix("bridge4") || candidate.name.hasPrefix("bridge6") {
             let ipv6 = candidate.name.hasPrefix("bridge6")
             let mode: String
             let ifName: String
-            if candidate.name.hasPrefix("bridge6b-") {
+            if candidate.name.hasPrefix("bridge6pkt-") {
+                mode = "pkt"
+                ifName = String(candidate.name.dropFirst("bridge6pkt-".count))
+            } else if candidate.name.hasPrefix("bridge6b-") {
                 mode = "bind"
                 ifName = String(candidate.name.dropFirst("bridge6b-".count))
             } else if candidate.name.hasPrefix("bridge6if-") {
@@ -323,6 +337,18 @@ enum DirectLockdownTransport {
                 return nil
             }
             log("热点直连 IP_BOUND_IF(\(ifName)) ok label=\(label)")
+        }
+        if mode == "pkt" {
+            let index = if_nametoindex(ifName)
+            struct SGIn6Pktinfo { var ipi6_addr: in6_addr = in6_addr(); var ipi6_ifindex: UInt32 = 0 }
+            var pkt = SGIn6Pktinfo()
+            pkt.ipi6_ifindex = index
+            let mappedSrc = "::ffff:\(ip)"
+            _ = mappedSrc.withCString { inet_pton(AF_INET6, $0, &pkt.ipi6_addr) }
+            let pktOpt: Int32 = 46
+            let prc = setsockopt(fd, IPPROTO_IPV6, pktOpt, &pkt, socklen_t(MemoryLayout<SGIn6Pktinfo>.size))
+            log("热点直连 PKTINFO(\(ifName)) rc=\(prc) errno=\(errno) label=\(label)")
+            if prc != 0 || index == 0 { return nil }
         }
         var rc: Int32 = -1
         if ipv6 {
