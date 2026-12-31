@@ -18,6 +18,7 @@ enum DirectLockdownTransport {
         let name: String
         let ip: String
         var role: String {
+            if name == "emproxy" { return "小火箭回环" }
             if name.hasPrefix("bridge") { return "个人热点" }
             if name.hasPrefix("utun") { return "小火箭隧道" }
             if name.hasPrefix("pdp") { return "蜂窝网络" }
@@ -88,12 +89,16 @@ enum DirectLockdownTransport {
         let vpn = found.filter { $0.name.hasPrefix("utun") }
         let cellular = found.filter { $0.name.hasPrefix("pdp") }
         let loopback = found.filter { $0.name == "lo0" }
-        let ordered = wifi.filter { $0.name == "en0" }
+        var ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
             + hotspot
-            + vpn
-            + cellular
-            + loopback
+        // 小火箭 + EMProxy 回环：VPN 的 utun 在线时，向 10.7.0.1:62078 发起普通 socket，
+        // 经小火箭本地 WireGuard 节点送进 App 内 EMProxy，互换源目后以来源 10.7.0.1
+        // 投递到本机 127.0.0.1:62078，绕过 iOS 27 对回环来源的拒绝。Wi-Fi/hotspot 优先。
+        if !vpn.isEmpty {
+            ordered.append((name: "emproxy", ip: "10.7.0.1"))
+        }
+        ordered += vpn + cellular + loopback
         return ordered.map { Candidate(name: $0.name, ip: $0.ip) }
     }
 
@@ -104,6 +109,9 @@ enum DirectLockdownTransport {
                            port: UInt16 = lockdownPort,
                            timeoutMs: Int32 = 2500,
                            log: @escaping (String) -> Void) -> Int32? {
+        if candidate.name == "emproxy" {
+            return openEMProxySocket(port: port, timeoutMs: max(timeoutMs, 4000), log: log)
+        }
         let fd = socket(AF_INET6, SOCK_STREAM, 0)
         guard fd >= 0 else {
             log("直连 socket(AF_INET6) 失败 errno=\(errno)")
@@ -163,6 +171,56 @@ enum DirectLockdownTransport {
         _ = fcntl(fd, F_SETFL, flags)
         ok = true
         log("直连 socket 已连接 \(candidate.name) \(candidate.ip):\(port) fd=\(fd)")
+        return fd
+    }
+
+    /// 普通 socket 连 10.7.0.1:port：被小火箭 TUN 截获后走本地 WireGuard 节点 → EMProxy，
+    /// EMProxy 互换源目 IP，将连接以来源 10.7.0.1 投递到本机 127.0.0.1:port。
+    private static func openEMProxySocket(port: UInt16,
+                                          timeoutMs: Int32,
+                                          log: @escaping (String) -> Void) -> Int32? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            log("EMProxy socket 创建失败 errno=\(errno)")
+            return nil
+        }
+        var ok = false
+        defer { if !ok { close(fd) } }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        inet_pton(AF_INET, "10.7.0.1", &addr.sin_addr)
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if rc != 0 {
+            let error = errno
+            if error != EINPROGRESS && error != EWOULDBLOCK {
+                log("EMProxy socket connect 10.7.0.1:\(port) 失败 errno=\(error)")
+                return nil
+            }
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&descriptor, 1, timeoutMs) > 0 else {
+                log("EMProxy socket poll 超时 10.7.0.1:\(port) errno=\(errno)")
+                return nil
+            }
+            var soError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
+                log("EMProxy socket SO_ERROR=\(soError) 10.7.0.1:\(port)")
+                return nil
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        ok = true
+        log("EMProxy socket 已连接 10.7.0.1:\(port) fd=\(fd)")
         return fd
     }
 }
