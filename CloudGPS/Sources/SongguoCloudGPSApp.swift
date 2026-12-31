@@ -8,6 +8,11 @@ struct SongguoCloudGPSApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(model)
+                .onOpenURL { url in
+                    if url.scheme?.lowercased() == "songguo" {
+                        HotspotShortcut.handleCallback(url)
+                    }
+                }
         }
     }
 }

@@ -113,7 +113,12 @@ enum DirectLockdownTransport {
         let loopback = found.filter { $0.name == "lo0" }
         var ordered = wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
-            + hotspot
+        // 个人热点 bridge100 用本机地址经过 lo0 绑定会超时，单独先试直连自身 IPv4/IPv6。
+        for item in hotspot {
+            ordered.append((name: "bridge4-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge6-\(item.name)", ip: item.ip))
+        }
+        ordered += hotspot
         // 纯 5G 没有热点时的尝试：awdl0 / llw0 链路本地 IPv6（非点对点、非回环）。
         let awdlV6 = foundV6.filter { $0.name == "awdl0" } + foundV6.filter { $0.name != "awdl0" }
         for item in awdlV6 {
@@ -162,6 +167,11 @@ enum DirectLockdownTransport {
                            port: UInt16 = lockdownPort,
                            timeoutMs: Int32 = 2500,
                            log: @escaping (String) -> Void) -> Int32? {
+        if candidate.name.hasPrefix("bridge4-") || candidate.name.hasPrefix("bridge6-") {
+            let ipv6 = candidate.name.hasPrefix("bridge6-")
+            return openHotspotDirectSocket(label: candidate.name, ip: candidate.ip, ipv6: ipv6,
+                                           port: port, timeoutMs: max(timeoutMs, 2500), log: log)
+        }
         if candidate.name.hasPrefix("awdl6-") || candidate.name.hasPrefix("awdl6lo-") || candidate.name.hasPrefix("awdl6if-") {
             let mode: String
             let ifName: String
@@ -243,6 +253,79 @@ enum DirectLockdownTransport {
         _ = fcntl(fd, F_SETFL, flags)
         ok = true
         log("直连 socket 已连接 \(candidate.name) \(candidate.ip):\(port) fd=\(fd)")
+        return fd
+    }
+
+    /// 个人热点 bridge100 直连：不做 lo0 绑定，直接用 AF_INET/AF_INET6 连接自身地址。
+    private static func openHotspotDirectSocket(label: String, ip: String, ipv6: Bool,
+                                                port: UInt16, timeoutMs: Int32,
+                                                log: @escaping (String) -> Void) -> Int32? {
+        let family = ipv6 ? AF_INET6 : AF_INET
+        let fd = socket(family, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            log("热点直连 socket 创建失败 label=\(label) errno=\(errno)")
+            return nil
+        }
+        var ok = false
+        defer { if !ok { close(fd) } }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        var rc: Int32 = -1
+        if ipv6 {
+            var v6only: Int32 = 0
+            _ = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size))
+            var dest = sockaddr_in6()
+            dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            dest.sin6_family = sa_family_t(AF_INET6)
+            dest.sin6_port = port.bigEndian
+            let mapped = "::ffff:\(ip)"
+            guard mapped.withCString({ inet_pton(AF_INET6, $0, &dest.sin6_addr) }) == 1 else {
+                log("热点直连 地址无效 label=\(label) ip=\(ip)")
+                return nil
+            }
+            rc = withUnsafePointer(to: &dest) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+        } else {
+            var dest = sockaddr_in()
+            dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            dest.sin_family = sa_family_t(AF_INET)
+            dest.sin_port = port.bigEndian
+            guard ip.withCString({ inet_pton(AF_INET, $0, &dest.sin_addr) }) == 1 else {
+                log("热点直连 地址无效 label=\(label) ip=\(ip)")
+                return nil
+            }
+            rc = withUnsafePointer(to: &dest) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        if rc != 0 {
+            let error = errno
+            if error != EINPROGRESS && error != EWOULDBLOCK {
+                log("热点直连 connect \(label) \(ip):\(port) 失败 errno=\(error)")
+                return nil
+            }
+            var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&descriptor, 1, timeoutMs) > 0 else {
+                log("热点直连 poll 超时 \(label) \(ip):\(port) errno=\(errno)")
+                return nil
+            }
+            var soError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
+                log("热点直连 SO_ERROR=\(soError) \(label) \(ip):\(port)")
+                return nil
+            }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        ok = true
+        log("热点直连 socket 已连接 \(label) \(ip):\(port) fd=\(fd)")
         return fd
     }
 
@@ -494,7 +577,22 @@ enum DirectTunnel {
         var candidates = DirectLockdownTransport.candidates()
         var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") || $0.name.hasPrefix("awdl6-") }
         if !hasOnLink {
-            log("直连配对：没有 Wi-Fi/热点接口，自动开启个人热点")
+            log("直连配对：没有 Wi-Fi/热点接口，调用快捷指令 \(HotspotShortcut.shortcutName) 打开个人热点")
+            let shortcutOK = HotspotShortcut.enableSync(timeout: 20)
+            log("直连配对：快捷指令返回 \(shortcutOK)")
+            for _ in 0..<25 {
+                Thread.sleep(forTimeInterval: 0.4)
+                DirectLockdownTransport.invalidateCache()
+                candidates = DirectLockdownTransport.candidates()
+                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") || $0.name.hasPrefix("awdl6-") }) {
+                    hasOnLink = true
+                    break
+                }
+            }
+            log("直连配对：快捷指令后 onLink=\(hasOnLink) 候选=" + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
+        }
+        if !hasOnLink {
+            log("直连配对：快捷指令后仍无热点接口，自动开启个人热点")
             let requested = HotspotController.setEnabled(true)
             log("直连配对：个人热点请求返回 \(requested)")
             for _ in 0..<30 {
