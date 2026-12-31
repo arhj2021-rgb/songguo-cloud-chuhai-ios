@@ -26,26 +26,40 @@ enum HotspotController {
         if client != nil { return true }
         let paths = [
             "/System/Library/PrivateFrameworks/Netrb.framework/Netrb",
+            "/System/Library/PrivateFrameworks/Netrb.framework/Versions/A/Netrb",
             "/usr/lib/libnetrb.dylib"
         ]
         var h: UnsafeMutableRawPointer?
         for path in paths {
-            h = dlopen(path, RTLD_NOW)
-            if h != nil { break }
+            dlerror()
+            h = dlopen(path, RTLD_LAZY)
+            if h != nil {
+                NSLog("SONGGUO_HOTSPOT dlopen 成功：%@", path)
+                break
+            }
+            let err = dlerror().map { String(cString: $0) } ?? "unknown"
+            NSLog("SONGGUO_HOTSPOT dlopen 失败 %@：%@", path, err)
         }
         if h == nil {
-            h = dlopen(nil, RTLD_NOW)
+            h = dlopen(nil, RTLD_LAZY)
+            NSLog("SONGGUO_HOTSPOT 改用 dlopen(nil) -> %d", h != nil ? 1 : 0)
         }
         guard let h else {
             let message = dlerror().map { String(cString: $0) } ?? "unknown"
             NSLog("SONGGUO_HOTSPOT dlopen Netrb 失败：%@", message)
             return false
         }
-        guard let createSym = dlsym(h, "NETRBClientCreate"),
-              let setSym = dlsym(h, "NETRBClientSetGlobalServiceState") else {
-            NSLog("SONGGUO_HOTSPOT 找不到 NETRBClientCreate / SetGlobalServiceState")
+        dlerror()
+        var createSym: UnsafeMutableRawPointer? = dlsym(h, "NETRBClientCreate")
+        if createSym == nil { createSym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "NETRBClientCreate") }
+        var setSym: UnsafeMutableRawPointer? = dlsym(h, "NETRBClientSetGlobalServiceState")
+        if setSym == nil { setSym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "NETRBClientSetGlobalServiceState") }
+        guard let createSym, let setSym else {
+            let err = dlerror().map { String(cString: $0) } ?? "unknown"
+            NSLog("SONGGUO_HOTSPOT 找不到 NETRBClientCreate / SetGlobalServiceState：%@", err)
             return false
         }
+        NSLog("SONGGUO_HOTSPOT 已找到 Netrb 符号")
         let create = unsafeBitCast(createSym, to: CreateFn.self)
         let setState = unsafeBitCast(setSym, to: SetStateFn.self)
         guard let newClient = create(nil, nil, nil) else {
