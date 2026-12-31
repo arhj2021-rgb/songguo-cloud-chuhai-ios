@@ -136,6 +136,11 @@ struct ContentView: View {
             LocalGPSController.shared.logNetworkDiagnostics()
             model.detectLocalMode()
             model.startPolling()
+            if ProcessInfo.processInfo.arguments.contains("-songguoAutoReloc") {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                model.detectLocalMode()
+                await model.applyLocation()
+            }
         }
     }
 }
