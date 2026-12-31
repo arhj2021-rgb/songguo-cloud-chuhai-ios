@@ -7,8 +7,8 @@ import UIKit
 enum HotspotShortcut {
     static let shortcutName = "SongguoHotspot"
     static let confirmedKey = "cg_hotspot_shortcut_ready_v1"
-    /// 客户机首次使用由 App 调起导入；文件托管在公开仓库，安装一次即可。
-    static let hostedShortcutURL = "https://github.com/arhj2021-rgb/songguo-cloud-chuhai-ios/releases/download/shortcut-v1/SongguoHotspot.shortcut"
+    /// 客户机首次使用由 App 打开 iCloud 共享页安装；iOS 27 已移除 import-shortcut 深链。
+    static let hostedShortcutURL = "https://www.icloud.com/shortcuts/5356e220635d4df2b023377e4c5f6836"
     private static let lock = NSLock()
     private static var waiters: [DispatchSemaphore] = []
     private static var pending = false
@@ -17,21 +17,11 @@ enum HotspotShortcut {
         UserDefaults.standard.bool(forKey: confirmedKey)
     }
 
-    static var importURL: URL {
-        var comps = URLComponents()
-        comps.scheme = "shortcuts"
-        comps.host = "import-shortcut"
-        comps.queryItems = [
-            URLQueryItem(name: "url", value: hostedShortcutURL),
-            URLQueryItem(name: "name", value: shortcutName)
-        ]
-        return comps.url!
-    }
-
     static func openImportPage() {
         DispatchQueue.main.async {
-            NSLog("SONGGUO_HOTSPOT_SHORTCUT import url=%@", importURL.absoluteString)
-            UIApplication.shared.open(importURL, options: [:], completionHandler: nil)
+            guard let url = URL(string: hostedShortcutURL) else { return }
+            NSLog("SONGGUO_HOTSPOT_SHORTCUT open install page=%@", url.absoluteString)
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
     }
 

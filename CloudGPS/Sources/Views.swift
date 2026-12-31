@@ -712,7 +712,7 @@ struct MapBottomPanel: View {
                     HStack(spacing: 6) {
                         Image(systemName: shortcutImportOpened ? "checkmark.circle" : "square.and.arrow.down")
                             .font(.system(size: 12, weight: .semibold))
-                        Text(shortcutImportOpened ? "已打开快捷指令：点「添加快捷指令」后回来" : "首次使用：安装热点快捷指令（只需一次）")
+                        Text(shortcutImportOpened ? "已打开 iCloud 页面：点「取得捷径」添加后回来" : "首次使用：安装热点快捷指令（只需一次）")
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(2)
                     }
@@ -1084,7 +1084,7 @@ struct AccountSheet: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: hotspotShortcutReady ? "checkmark.circle.fill" : "square.and.arrow.down")
-                            Text(hotspotShortcutReady ? "重新安装热点快捷指令" : "一键安装热点快捷指令")
+                            Text(hotspotShortcutReady ? "重新安装热点快捷指令" : "安装热点快捷指令")
                         }
                     }
                     .buttonStyle(SGSecondaryButtonStyle())
