@@ -116,6 +116,8 @@ enum DirectLockdownTransport {
         // 个人热点 bridge100 用本机地址经过 lo0 绑定会超时，单独先试直连自身 IPv4/IPv6。
         for item in hotspot {
             ordered.append((name: "bridge4-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge6b-\(item.name)", ip: item.ip))
+            ordered.append((name: "bridge6if-\(item.name)", ip: item.ip))
             ordered.append((name: "bridge6-\(item.name)", ip: item.ip))
         }
         ordered += hotspot
@@ -167,9 +169,25 @@ enum DirectLockdownTransport {
                            port: UInt16 = lockdownPort,
                            timeoutMs: Int32 = 2500,
                            log: @escaping (String) -> Void) -> Int32? {
-        if candidate.name.hasPrefix("bridge4-") || candidate.name.hasPrefix("bridge6-") {
-            let ipv6 = candidate.name.hasPrefix("bridge6-")
+        if candidate.name.hasPrefix("bridge4-") || candidate.name.hasPrefix("bridge6") {
+            let ipv6 = candidate.name.hasPrefix("bridge6")
+            let mode: String
+            let ifName: String
+            if candidate.name.hasPrefix("bridge6b-") {
+                mode = "bind"
+                ifName = String(candidate.name.dropFirst("bridge6b-".count))
+            } else if candidate.name.hasPrefix("bridge6if-") {
+                mode = "if"
+                ifName = String(candidate.name.dropFirst("bridge6if-".count))
+            } else if candidate.name.hasPrefix("bridge6-") {
+                mode = "plain"
+                ifName = String(candidate.name.dropFirst("bridge6-".count))
+            } else {
+                mode = "plain"
+                ifName = String(candidate.name.dropFirst("bridge4-".count))
+            }
             return openHotspotDirectSocket(label: candidate.name, ip: candidate.ip, ipv6: ipv6,
+                                           mode: mode, ifName: ifName,
                                            port: port, timeoutMs: max(timeoutMs, 2500), log: log)
         }
         if candidate.name.hasPrefix("awdl6-") || candidate.name.hasPrefix("awdl6lo-") || candidate.name.hasPrefix("awdl6if-") {
@@ -257,7 +275,9 @@ enum DirectLockdownTransport {
     }
 
     /// 个人热点 bridge100 直连：不做 lo0 绑定，直接用 AF_INET/AF_INET6 连接自身地址。
+    /// mode: plain 直接连；bind 先把源地址绑成热点自身地址；if 绑定到热点接口再连。
     private static func openHotspotDirectSocket(label: String, ip: String, ipv6: Bool,
+                                                mode: String, ifName: String,
                                                 port: UInt16, timeoutMs: Int32,
                                                 log: @escaping (String) -> Void) -> Int32? {
         let family = ipv6 ? AF_INET6 : AF_INET
@@ -276,6 +296,29 @@ enum DirectLockdownTransport {
         if ipv6 {
             var v6only: Int32 = 0
             _ = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size))
+            if mode == "if" {
+                var index = if_nametoindex(ifName)
+                guard index != 0,
+                      setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+                    log("热点直连 BOUND_IF(\(ifName)) 失败 label=\(label) errno=\(errno)")
+                    return nil
+                }
+                log("热点直连 BOUND_IF(\(ifName)) ok label=\(label)")
+            } else if mode == "bind" {
+                var src = sockaddr_in6()
+                src.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+                src.sin6_family = sa_family_t(AF_INET6)
+                src.sin6_port = 0
+                let mappedSrc = "::ffff:\(ip)"
+                guard mappedSrc.withCString({ inet_pton(AF_INET6, $0, &src.sin6_addr) }) == 1 else { return nil }
+                let brc = withUnsafePointer(to: &src) { p in
+                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                    }
+                }
+                log("热点直连 bind source label=\(label) ip=\(ip) rc=\(brc) errno=\(errno)")
+                if brc != 0 { return nil }
+            }
             var dest = sockaddr_in6()
             dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
             dest.sin6_family = sa_family_t(AF_INET6)
@@ -321,6 +364,22 @@ enum DirectLockdownTransport {
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &length) == 0, soError == 0 else {
                 log("热点直连 SO_ERROR=\(soError) \(label) \(ip):\(port)")
                 return nil
+            }
+        }
+        if ipv6 {
+            var local = sockaddr_in6()
+            var localLen = socklen_t(MemoryLayout<sockaddr_in6>.size)
+            let grc = withUnsafeMutablePointer(to: &local) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    getsockname(fd, $0, &localLen)
+                }
+            }
+            if grc == 0 {
+                var raw = local.sin6_addr
+                var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                if inet_ntop(AF_INET6, &raw, &text, socklen_t(text.count)) != nil {
+                    log("热点直连 本地源 \(String(cString: text)) port=\(UInt16(bigEndian: local.sin6_port)) label=\(label)")
+                }
             }
         }
         _ = fcntl(fd, F_SETFL, flags)
@@ -575,7 +634,7 @@ enum DirectTunnel {
         defer { idevice_pairing_file_free(pairRecord) }
 
         var candidates = DirectLockdownTransport.candidates()
-        var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") || $0.name.hasPrefix("awdl6-") }
+        var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }
         if !hasOnLink {
             log("直连配对：没有 Wi-Fi/热点接口，调用快捷指令 \(HotspotShortcut.shortcutName) 打开个人热点")
             let shortcutOK = HotspotShortcut.enableSync(timeout: 20)
@@ -584,7 +643,7 @@ enum DirectTunnel {
                 Thread.sleep(forTimeInterval: 0.4)
                 DirectLockdownTransport.invalidateCache()
                 candidates = DirectLockdownTransport.candidates()
-                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") || $0.name.hasPrefix("awdl6-") }) {
+                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }) {
                     hasOnLink = true
                     break
                 }
@@ -599,7 +658,7 @@ enum DirectTunnel {
                 Thread.sleep(forTimeInterval: 0.4)
                 DirectLockdownTransport.invalidateCache()
                 candidates = DirectLockdownTransport.candidates()
-                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") || $0.name.hasPrefix("awdl6-") }) {
+                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }) {
                     hasOnLink = true
                     break
                 }
