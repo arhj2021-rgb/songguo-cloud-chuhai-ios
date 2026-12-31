@@ -50,10 +50,8 @@ enum HotspotController {
             return false
         }
         dlerror()
-        var createSym: UnsafeMutableRawPointer? = dlsym(h, "NETRBClientCreate")
-        if createSym == nil { createSym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "NETRBClientCreate") }
-        var setSym: UnsafeMutableRawPointer? = dlsym(h, "NETRBClientSetGlobalServiceState")
-        if setSym == nil { setSym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "NETRBClientSetGlobalServiceState") }
+        let createSym = sym(h, "NETRBClientCreate")
+        let setSym = sym(h, "NETRBClientSetGlobalServiceState")
         guard let createSym, let setSym else {
             let err = dlerror().map { String(cString: $0) } ?? "unknown"
             NSLog("SONGGUO_HOTSPOT 找不到 NETRBClientCreate / SetGlobalServiceState：%@", err)
@@ -70,14 +68,23 @@ enum HotspotController {
         client = newClient
         createFn = create
         setStateFn = setState
-        if let getSym = dlsym(h, "NETRBClientGetGlobalServiceState") {
+        if let getSym = sym(h, "NETRBClientGetGlobalServiceState") {
             getStateFn = unsafeBitCast(getSym, to: GetStateFn.self)
         }
-        if let destroySym = dlsym(h, "NETRBClientDestroy") {
+        if let destroySym = sym(h, "NETRBClientDestroy") {
             destroyFn = unsafeBitCast(destroySym, to: DestroyFn.self)
         }
         NSLog("SONGGUO_HOTSPOT NETRBClientCreate 成功")
         return true
+    }
+
+    /// Netrb 导出符号是 Mach-O 名字（带下划线），Apple 自己的软链接代码也是传 "_NETRBClientCreate"。
+    private static func sym(_ handle: UnsafeMutableRawPointer, _ name: String) -> UnsafeMutableRawPointer? {
+        var p: UnsafeMutableRawPointer? = dlsym(handle, name)
+        if p == nil { p = dlsym(handle, "_" + name) }
+        if p == nil { p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) }
+        if p == nil { p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_" + name) }
+        return p
     }
 
     @discardableResult
