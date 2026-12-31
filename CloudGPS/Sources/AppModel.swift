@@ -42,6 +42,7 @@ final class AppModel: ObservableObject {
 
     init() {
         EMProxyServer.shared.startIfNeeded()
+        _ = RPPairingRelay.shared.startIfNeeded()
         LoopbackEchoProbe.shared.run()
         // 本机控制模式需要在切到 Shadowrocket 时保持进程存活：EMProxy 跑在 App 内，进程一挂 51820 就断。
         keepAlive.prepareForSession()

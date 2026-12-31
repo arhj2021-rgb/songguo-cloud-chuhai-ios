@@ -26,7 +26,7 @@ final class LocalGPSController: @unchecked Sendable {
     }
 
     private let host = "127.0.0.1"
-    private let port: UInt16 = 49152
+    private let port: UInt16 = RPPairingRelay.localPort
     private let hostname = "songguo"
     private let queue = DispatchQueue(label: "songguo.cloudgps.device", qos: .utility)
 
@@ -493,6 +493,7 @@ final class LocalGPSController: @unchecked Sendable {
     private func ensureLoopbackLink() async throws -> Data {
         let pairing = try loadPairing()
         if adapter != nil { return pairing }
+        _ = RPPairingRelay.shared.startIfNeeded()
         let (ok, msg) = await probeLoopback()
         guard ok else {
             throw LocalGPSError(
