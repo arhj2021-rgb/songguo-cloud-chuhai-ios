@@ -123,6 +123,12 @@ enum DirectLockdownTransport {
 
     static var isAvailable: Bool { !candidates().isEmpty }
 
+    static func invalidateCache() {
+        cacheLock.lock()
+        cacheDate = Date.distantPast
+        cacheLock.unlock()
+    }
+
     /// 打开到本机 port 的直连 socket（调用方负责 close）。
     static func openSocket(from candidate: Candidate,
                            port: UInt16 = lockdownPort,
@@ -374,7 +380,23 @@ enum DirectTunnel {
         }
         defer { idevice_pairing_file_free(pairRecord) }
 
-        let candidates = DirectLockdownTransport.candidates()
+        var candidates = DirectLockdownTransport.candidates()
+        var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }
+        if !hasOnLink {
+            log("直连配对：没有 Wi-Fi/热点接口，自动开启个人热点")
+            let requested = HotspotController.setEnabled(true)
+            log("直连配对：个人热点请求返回 \(requested)")
+            for _ in 0..<30 {
+                Thread.sleep(forTimeInterval: 0.4)
+                DirectLockdownTransport.invalidateCache()
+                candidates = DirectLockdownTransport.candidates()
+                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }) {
+                    hasOnLink = true
+                    break
+                }
+            }
+            log("直连配对：自动热点后 onLink=\(hasOnLink) 候选=" + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
+        }
         guard !candidates.isEmpty else {
             throw DirectTunnelError(message: "没有可用的 Wi-Fi 或个人热点地址，无法建立本机直连（请连接 Wi-Fi 或打开个人热点）")
         }
