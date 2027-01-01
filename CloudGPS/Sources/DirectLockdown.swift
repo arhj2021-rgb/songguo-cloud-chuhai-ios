@@ -840,7 +840,7 @@ enum DirectTunnel {
         var candidates = DirectLockdownTransport.candidates()
         let hasWifi = candidates.contains { $0.name.hasPrefix("en") }
         var lastFailure: Error?
-        func tryAll(_ list: [Candidate]) -> DirectTunnelHandles? {
+        func tryAll(_ list: [DirectLockdownTransport.Candidate]) -> DirectTunnelHandles? {
             for candidate in list {
                 log("直连配对：尝试通过 \(candidate.name)（\(candidate.ip)）连接 lockdownd")
                 guard let fd = DirectLockdownTransport.openSocket(from: candidate, log: log) else {
