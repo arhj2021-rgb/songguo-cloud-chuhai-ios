@@ -537,25 +537,9 @@ final class LocalGPSController: @unchecked Sendable {
             } catch {
                 DiagLog.log("LINK direct failed: \(error.localizedDescription)")
                 closeLocked()
-                // 5G / 小火箭场景：直连候选失败时先走 RPPairing 中继回环，不依赖会自动关闭的个人热点。
-                if let pairing = try? loadPairing() {
-                    _ = RPPairingRelay.shared.startIfNeeded()
-                    let (ok, msg) = await probeLoopback()
-                    DiagLog.log("LINK RPPairing probe ok=\(ok) msg=\(msg)")
-                    if ok {
-                        do {
-                            try await run(Timeout.tunnel, "建立 RPPairing 本机中继隧道") {
-                                try self.openTunnelLocked(pairing)
-                            }
-                            DiagLog.log("LINK RPPairing tunnel ready")
-                            return pairing
-                        } catch {
-                            DiagLog.log("LINK RPPairing failed: \(error.localizedDescription)")
-                            closeLocked()
-                        }
-                    }
-                }
-                // 最后才用热点快捷指令兜底（会打开个人热点，锁屏后可能被系统空闲关闭）。
+                // 每个 run 超时后底层同步调用仍可能占着串行设备队列；不要再排队 RPPairing
+                // 长阻塞调用，否则后面的热点兜底永远轮不到（build164 就是这么卡在“下发中”）。
+                // 直连候选失败后直接走热点快捷指令兜底（会打开个人热点，锁屏后可能被系统空闲关闭）。
                 let hasWifi = DirectLockdownTransport.candidates().contains { $0.name.hasPrefix("en") }
                 if !hasWifi {
                     DiagLog.log("LINK fallback hotspot shortcut")

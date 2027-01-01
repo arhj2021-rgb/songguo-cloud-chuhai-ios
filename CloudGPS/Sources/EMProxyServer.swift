@@ -30,6 +30,10 @@ final class EMProxyServer {
         lastReturnCode = code
         running = (code == 0)
         NSLog("SONGGUO_EMP start %@ ret=%d running=%d", bindAddress, code, running ? 1 : 0)
+        DiagLog.log("EMP start \(bindAddress) ret=\(code) running=\(running)")
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.probeSockets()
+        }
     }
 
     /// 临时自检：确认 EMProxy 是否真的绑住 UDP 127.0.0.1:51820、garbage 包是否被 ICMP 拒绝，
@@ -111,6 +115,7 @@ final class EMProxyServer {
 
         NSLog("SONGGUO_EMP_DIAG bind=%d bindErrno=%d send=%d recv=%d recvErrno=%d tcp49152=%d tcpErrno=%d tcpSoErr=%d",
               bindRet, bindErr, sendRet, recvRet, recvErr, tcpRet, tcpErr, tcpSoErr)
+        DiagLog.log("EMP diag bind=\(bindRet) bindErr=\(bindErr) send=\(sendRet) recv=\(recvRet) recvErr=\(recvErr) tcp49152=\(tcpRet) tcpErr=\(tcpErr) tcpSoErr=\(tcpSoErr)")
     }
 
     func stop() {
