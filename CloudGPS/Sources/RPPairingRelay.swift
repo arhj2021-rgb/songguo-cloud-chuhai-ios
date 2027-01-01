@@ -29,6 +29,7 @@ final class RPPairingRelay {
             let l = try NWListener(using: params, on: port)
             l.stateUpdateHandler = { state in
                 NSLog("SONGGUO_RELAY listener state=\(state)")
+                DiagLog.log("RELAY listener state=\(state)")
             }
             l.newConnectionHandler = { [weak self] conn in
                 self?.accept(conn)
@@ -66,6 +67,7 @@ final class RPPairingRelay {
             self.queue = queue
             client.stateUpdateHandler = { [weak self] state in
                 NSLog("SONGGUO_RELAY client state=\(state)")
+                DiagLog.log("RELAY client state=\(state)")
                 switch state {
                 case .ready:
                     self?.openUpstream()
@@ -87,6 +89,7 @@ final class RPPairingRelay {
             c.stateUpdateHandler = { [weak self, weak c] state in
                 guard let self, let c, self.upstream === c else { return }
                 NSLog("SONGGUO_RELAY upstream state=\(state)")
+                DiagLog.log("RELAY upstream state=\(state)")
                 switch state {
                 case .ready:
                     self.pump(from: self.client, to: c, label: "c->u")

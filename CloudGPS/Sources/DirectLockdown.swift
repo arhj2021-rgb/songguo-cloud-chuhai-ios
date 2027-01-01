@@ -822,6 +822,7 @@ enum DirectTunnel {
     }
 
     static func open(classicPairing data: Data,
+                     allowHotspotFallback: Bool = true,
                      log: @escaping (String) -> Void) throws -> DirectTunnelHandles {
         let filtered = filteredClassicData(from: data)
         var pairRecord: OpaquePointer?
@@ -870,7 +871,7 @@ enum DirectTunnel {
         }
 
         var shortcutOK = true
-        if !hasWifi {
+        if allowHotspotFallback && !hasWifi {
             log("直连配对：当前网络接口均不可用，调用快捷指令 \(HotspotShortcut.shortcutName) 开启个人热点兜底")
             shortcutOK = HotspotShortcut.enableSync(timeout: 20)
             log("直连配对：快捷指令返回 \(shortcutOK)")
@@ -906,7 +907,9 @@ enum DirectTunnel {
         let hint = (!hasWifi && !shortcutOK)
             ? "。纯 5G 改定位需要「热点快捷指令」，请先在主页面点「安装热点快捷指令」"
             : ""
-        throw DirectTunnelError(message: (lastFailure?.localizedDescription ?? "直连配对失败：lockdownd 没有接受任何本机地址") + hint)
+        let detail = lastFailure?.localizedDescription ?? "直连配对失败：lockdownd 没有接受任何本机地址"
+        log("直连配对：结束 allowHotspot=\(allowHotspotFallback) hasWifi=\(hasWifi) shortcutOK=\(shortcutOK) last=\(detail)")
+        throw DirectTunnelError(message: detail + hint)
     }
 
     private static func filteredClassicData(from data: Data) -> Data {

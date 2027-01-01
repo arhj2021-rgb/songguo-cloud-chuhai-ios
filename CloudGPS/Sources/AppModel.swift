@@ -41,6 +41,11 @@ final class AppModel: ObservableObject {
     private let keepAlive = BackgroundKeepAlive()
 
     init() {
+        DiagLog.reset()
+        let info = Bundle.main.infoDictionary
+        let ver = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        DiagLog.log("APP launch v\(ver) build=\(build) iOS=\(UIDevice.current.systemVersion)")
         EMProxyServer.shared.startIfNeeded()
         _ = RPPairingRelay.shared.startIfNeeded()
         LoopbackEchoProbe.shared.run()
@@ -51,8 +56,8 @@ final class AppModel: ObservableObject {
         restorePersistedSimState()
     }
 
-    /// App 被系统划掉后，iOS 的模拟定位仍会保持；重开时恢复界面状态，避免误显示“真实定位”
-    /// 并保证「恢复真实位置」仍能重新连上定位服务完成清除。
+    /// 恢复上次的目标地点和锁定状态，但新进程尚未建立 DVT 会话，
+    /// 不能把界面直接标成“模拟定位中”（旧逻辑会在锁屏掉线后仍假显示成功）。
     private func restorePersistedSimState() {
         let d = UserDefaults.standard
         guard d.bool(forKey: Self.simActiveKey),
@@ -62,9 +67,10 @@ final class AppModel: ObservableObject {
         let lon = d.double(forKey: Self.simLonKey)
         guard lat >= -90, lat <= 90, lon >= -180, lon <= 180 else { return }
         let name = d.string(forKey: Self.simNameKey) ?? "当前模拟位置"
-        localSimulating = true
-        localLat = lat
-        localLon = lon
+        localSimulating = false
+        localLinkWarm = LocalGPSController.shared.hasOpenLink
+        localLat = nil
+        localLon = nil
         targetLat = lat
         targetLon = lon
         targetName = name

@@ -230,6 +230,7 @@ final class LocalGPSController: @unchecked Sendable {
             )
             let finish: (Bool, String) -> Void = { ok, msg in
                 guard gate.claim() else { return }
+                DiagLog.log("NW probe finish ok=\(ok) msg=\(msg)")
                 connection.cancel()
                 cont.resume(returning: (ok, msg))
             }
@@ -237,11 +238,13 @@ final class LocalGPSController: @unchecked Sendable {
                 switch state {
                 case .ready:
                     NSLog("SONGGUO_NW ready \(self.host):\(self.port)")
+                    DiagLog.log("NW probe ready \(self.host):\(self.port)")
                     // TCP 已连通就说明回环链路正常；raw RPPairing 探针发出的 v19 握手会被
                     // remotepairingd 主动断开，不能把它当成本机中继不可用。
                     finish(true, "TCP 已连接")
                 case .failed(let error):
                     NSLog("SONGGUO_NW failed err=\(String(describing: error))")
+                    DiagLog.log("NW probe failed err=\(String(describing: error))")
                     finish(false, "连接 \(self.host):\(self.port) 失败：\(error.localizedDescription)")
                 case .waiting(let error):
                     // TUN 建立/本地网络授权期间会短暂 waiting，继续等到超时，不能当场判死。
@@ -523,13 +526,52 @@ final class LocalGPSController: @unchecked Sendable {
     private func ensureLoopbackLink() async throws -> Data {
         if adapter != nil { return Data() }
         if let classic = loadClassicPairing() {
-            NSLog("SONGGUO_DIRECT classic pairing found, opening direct lockdown tunnel")
-            try await run(Timeout.tunnel, "建立本机直连隧道") { try self.openDirectTunnelLocked(classic) }
-            return Data()
+            let list = DirectLockdownTransport.candidates().map { "\($0.name)(\($0.ip))" }.joined(separator: ",")
+            DiagLog.log("LINK classic pairing found; candidates=\(list)")
+            do {
+                try await run(Timeout.tunnel, "建立本机直连隧道") {
+                    try self.openDirectTunnelLocked(classic, allowHotspotFallback: false)
+                }
+                DiagLog.log("LINK direct tunnel ready")
+                return Data()
+            } catch {
+                DiagLog.log("LINK direct failed: \(error.localizedDescription)")
+                closeLocked()
+                // 5G / 小火箭场景：直连候选失败时先走 RPPairing 中继回环，不依赖会自动关闭的个人热点。
+                if let pairing = try? loadPairing() {
+                    _ = RPPairingRelay.shared.startIfNeeded()
+                    let (ok, msg) = await probeLoopback()
+                    DiagLog.log("LINK RPPairing probe ok=\(ok) msg=\(msg)")
+                    if ok {
+                        do {
+                            try await run(Timeout.tunnel, "建立 RPPairing 本机中继隧道") {
+                                try self.openTunnelLocked(pairing)
+                            }
+                            DiagLog.log("LINK RPPairing tunnel ready")
+                            return pairing
+                        } catch {
+                            DiagLog.log("LINK RPPairing failed: \(error.localizedDescription)")
+                            closeLocked()
+                        }
+                    }
+                }
+                // 最后才用热点快捷指令兜底（会打开个人热点，锁屏后可能被系统空闲关闭）。
+                let hasWifi = DirectLockdownTransport.candidates().contains { $0.name.hasPrefix("en") }
+                if !hasWifi {
+                    DiagLog.log("LINK fallback hotspot shortcut")
+                    try await run(Timeout.tunnel + 25, "建立本机直连隧道（热点兜底）") {
+                        try self.openDirectTunnelLocked(classic, allowHotspotFallback: true)
+                    }
+                    DiagLog.log("LINK hotspot tunnel ready")
+                    return Data()
+                }
+                throw error
+            }
         }
         let pairing = try loadPairing()
         _ = RPPairingRelay.shared.startIfNeeded()
         let (ok, msg) = await probeLoopback()
+        DiagLog.log("LINK no-classic RPPairing probe ok=\(ok) msg=\(msg)")
         guard ok else {
             throw LocalGPSError(
                 step: "本机通道未建立",
@@ -539,13 +581,17 @@ final class LocalGPSController: @unchecked Sendable {
         return pairing
     }
 
-    private func openDirectTunnelLocked(_ classic: Data) throws {
+    private func openDirectTunnelLocked(_ classic: Data, allowHotspotFallback: Bool) throws {
         closeLocked()
-        let handles = try DirectTunnel.open(classicPairing: classic) { NSLog("SONGGUO_DIRECT %@", $0) }
+        let handles = try DirectTunnel.open(classicPairing: classic, allowHotspotFallback: allowHotspotFallback) { message in
+            NSLog("SONGGUO_DIRECT %@", message)
+            DiagLog.log("DIRECT \(message)")
+        }
         adapter = handles.adapter
         handshake = handles.handshake
         heartbeat = handles.heartbeat
         NSLog("SONGGUO_DIRECT tunnel ready heartbeat=\(handles.heartbeat != nil)")
+        DiagLog.log("LINK direct handles ready heartbeat=\(handles.heartbeat != nil)")
     }
 
     // MARK: - Device link
@@ -582,6 +628,7 @@ final class LocalGPSController: @unchecked Sendable {
         _ = Self.initLogger
         let hosts = Self.tunnelHostCandidates()
         NSLog("SONGGUO_RP multihost candidates=\(hosts)")
+        DiagLog.log("RP multihost candidates=\(hosts)")
         var allocated: [UnsafeMutablePointer<CChar>?] = []
         var cHosts: [UnsafePointer<CChar>?] = []
         for h in hosts {
@@ -604,6 +651,7 @@ final class LocalGPSController: @unchecked Sendable {
         adapter = newAdapter
         handshake = newHandshake
         NSLog("SONGGUO_RP multihost result err=\(err != nil) failureKind=\(failureKind.rawValue)")
+        DiagLog.log("RP multihost result err=\(err != nil) failureKind=\(failureKind.rawValue) adapter=\(newAdapter != nil) handshake=\(newHandshake != nil)")
         do {
             try Self.check(err, "建立本机 RPPairing 通道（分类 \(failureKind.rawValue)）")
         } catch {
