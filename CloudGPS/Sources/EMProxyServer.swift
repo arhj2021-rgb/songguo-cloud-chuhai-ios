@@ -5,6 +5,7 @@ import UIKit
 private let songguoEMLogCallback: @convention(c) (Int32, UnsafePointer<CChar>?) -> Bool = { level, message in
     let text = message.map { String(cString: $0) } ?? ""
     NSLog("SONGGUO_EMP_IO lv=%d %@", level, text)
+    DiagLog.log("EMPIO lv=\(level) \(text)")
     return true
 }
 
