@@ -112,7 +112,14 @@ enum DirectLockdownTransport {
         let vpn = found.filter { $0.name.hasPrefix("utun") }
         let cellular = found.filter { $0.name.hasPrefix("pdp") }
         let loopback = found.filter { $0.name == "lo0" }
-        var ordered = wifi.filter { $0.name == "en0" }
+        var ordered: [(name: String, ip: String)] = []
+        // 小火箭在线时优先走 App 内 EMProxy 回环：这条链路只走本地 VPN 隧道，
+        // 不绑定 Wi-Fi 或个人热点 bridge100，离开 Wi-Fi / 锁屏后热点自动关闭也不会掉线。
+        if let v = vpn.first {
+            ordered.append((name: "emproxy", ip: "10.7.0.1"))
+            ordered.append((name: "losrc-utun", ip: v.ip))
+        }
+        ordered += wifi.filter { $0.name == "en0" }
             + wifi.filter { $0.name != "en0" }
         // ldprobe 验证过：个人热点 bridge100 用「AF_INET6 映射源地址 ::ffff:172.20.10.1 + 目标 ::ffff:0.0.0.0 + IPV6_BOUND_IF(lo0)」
         // 可以稳定连上本机 lockdownd，所以热点场景首选 zero；ld 仅作后备。
@@ -148,9 +155,6 @@ enum DirectLockdownTransport {
         // 用 ldprobe 的 dual-stack + lo0 绑定技巧绕过沙盒对 62078 的限制，并把源地址
         // 显式绑定为 utun / pdp 的本机地址，目标写 127.0.0.1，让 lockdownd 看到
         // 10.9.0.1 或 10.77.112.226 这样的真实本机来源，而不是回环或虚构地址。
-        if let v = vpn.first {
-            ordered.append((name: "losrc-utun", ip: v.ip))
-        }
         if let c = cellular.first {
             ordered.append((name: "losrc-pdp", ip: c.ip))
         }
@@ -162,12 +166,7 @@ enum DirectLockdownTransport {
         if let c = cellular.first {
             ordered.append((name: "losrc-pdp-any", ip: c.ip))
         }
-        // 小火箭 + EMProxy 回环：VPN 的 utun 在线时，向 10.7.0.1:62078 发起普通 socket，
-        // 经小火箭本地 WireGuard 节点送进 App 内 EMProxy，互换源目后以来源 10.7.0.1
-        // 投递到本机 127.0.0.1:62078，绕过 iOS 27 对回环来源的拒绝。Wi-Fi/hotspot 优先。
-        if !vpn.isEmpty {
-            ordered.append((name: "emproxy", ip: "10.7.0.1"))
-        }
+        // 小火箭 + EMProxy 回环已在上方优先加入；这里只保留接口直连兜底。
         ordered += vpn + cellular + loopback
         return ordered.map { Candidate(name: $0.name, ip: $0.ip) }
     }
@@ -839,16 +838,43 @@ enum DirectTunnel {
         defer { idevice_pairing_file_free(pairRecord) }
 
         var candidates = DirectLockdownTransport.candidates()
-        // 只要没有连上真正的 Wi-Fi（en*），每次都调用快捷指令把个人热点重新点亮：
-        // bridge100 在热点空闲约 90 秒后会自动关闭，但接口仍留在 getifaddrs 里，
-        // 只看 bridge 是否存在会误判为“热点就绪”，导致后续 connect 全部超时。
         let hasWifi = candidates.contains { $0.name.hasPrefix("en") }
-        var hasOnLink = candidates.contains { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }
+        var lastFailure: Error?
+        func tryAll(_ list: [Candidate]) -> DirectTunnelHandles? {
+            for candidate in list {
+                log("直连配对：尝试通过 \(candidate.name)（\(candidate.ip)）连接 lockdownd")
+                guard let fd = DirectLockdownTransport.openSocket(from: candidate, log: log) else {
+                    log("直连配对：\(candidate.name) 无法连接 62078")
+                    continue
+                }
+                do {
+                    let handles = try openOver(candidate: candidate, lockdownFD: fd, pairRecord: pairRecord, log: log)
+                    log("直连配对：已通过 \(candidate.name) 建立 CoreDeviceProxy 隧道")
+                    return handles
+                } catch {
+                    lastFailure = error
+                    log("直连配对：\(candidate.name) 失败：\(error.localizedDescription)")
+                }
+            }
+            return nil
+        }
+
+        guard !candidates.isEmpty else {
+            throw DirectTunnelError(message: "没有可用的本机网络接口，无法建立定位链路")
+        }
+        log("直连配对：候选接口 " + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
+        // 先走当前真实可用的接口：小火箭在线时首选 EMProxy 本地回环，不碰个人热点；
+        // 只有全部候选都失败且当前没有 Wi-Fi 时，才用热点快捷指令兜底。
+        if let handles = tryAll(candidates) {
+            return handles
+        }
+
         var shortcutOK = true
         if !hasWifi {
-            log("直连配对：没有 Wi-Fi，调用快捷指令 \(HotspotShortcut.shortcutName) 确保个人热点已开启")
+            log("直连配对：当前网络接口均不可用，调用快捷指令 \(HotspotShortcut.shortcutName) 开启个人热点兜底")
             shortcutOK = HotspotShortcut.enableSync(timeout: 20)
             log("直连配对：快捷指令返回 \(shortcutOK)")
+            var hasOnLink = false
             for _ in 0..<25 {
                 Thread.sleep(forTimeInterval: 0.4)
                 DirectLockdownTransport.invalidateCache()
@@ -858,42 +884,23 @@ enum DirectTunnel {
                     break
                 }
             }
-            log("直连配对：快捷指令后 onLink=\(hasOnLink) 候选=" + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
-        }
-        if !hasOnLink {
-            log("直连配对：快捷指令后仍无热点接口，自动开启个人热点")
-            let requested = HotspotController.setEnabled(true)
-            log("直连配对：个人热点请求返回 \(requested)")
-            for _ in 0..<30 {
-                Thread.sleep(forTimeInterval: 0.4)
-                DirectLockdownTransport.invalidateCache()
-                candidates = DirectLockdownTransport.candidates()
-                if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }) {
-                    hasOnLink = true
-                    break
+            if !hasOnLink {
+                log("直连配对：快捷指令后仍无热点接口，自动开启个人热点")
+                let requested = HotspotController.setEnabled(true)
+                log("直连配对：个人热点请求返回 \(requested)")
+                for _ in 0..<30 {
+                    Thread.sleep(forTimeInterval: 0.4)
+                    DirectLockdownTransport.invalidateCache()
+                    candidates = DirectLockdownTransport.candidates()
+                    if candidates.contains(where: { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }) {
+                        hasOnLink = true
+                        break
+                    }
                 }
             }
-            log("直连配对：自动热点后 onLink=\(hasOnLink) 候选=" + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
-        }
-        guard !candidates.isEmpty else {
-            throw DirectTunnelError(message: "没有可用的 Wi-Fi 或个人热点地址，无法建立本机直连（请连接 Wi-Fi 或打开个人热点）")
-        }
-        log("直连配对：候选接口 " + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
-
-        var lastFailure: Error?
-        for candidate in candidates {
-            log("直连配对：尝试通过 \(candidate.name)（\(candidate.ip)）连接 lockdownd")
-            guard let fd = DirectLockdownTransport.openSocket(from: candidate, log: log) else {
-                log("直连配对：\(candidate.name) 无法连接 62078")
-                continue
-            }
-            do {
-                let handles = try openOver(candidate: candidate, lockdownFD: fd, pairRecord: pairRecord, log: log)
-                log("直连配对：已通过 \(candidate.name) 建立 CoreDeviceProxy 隧道")
+            log("直连配对：热点兜底后候选=" + candidates.map { "\($0.name)(\($0.ip))" }.joined(separator: ", "))
+            if let handles = tryAll(candidates) {
                 return handles
-            } catch {
-                lastFailure = error
-                log("直连配对：\(candidate.name) 失败：\(error.localizedDescription)")
             }
         }
         let hint = (!hasWifi && !shortcutOK)
