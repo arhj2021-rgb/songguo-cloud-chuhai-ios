@@ -409,9 +409,6 @@ final class LocalGPSController: @unchecked Sendable {
     /// 使用内置 Reloc 虚拟外设定位内核（纯 5G / 无 VPN / 无需配对文件）。
     func setLocation(latitude: Double, longitude: Double) async throws {
         try await RelocGPSEngine.shared.setLocation(latitude: latitude, longitude: longitude)
-        relocWarmLock.lock()
-        relocWarm = true
-        relocWarmLock.unlock()
     }
 
     private func setLocationFlow(latitude: Double, longitude: Double) async throws {
@@ -433,9 +430,6 @@ final class LocalGPSController: @unchecked Sendable {
     /// 停止本机虚拟外设会话，交还系统真实定位（必要时在系统设置里重开定位服务即可立即清除缓存）。
     func restoreRealLocation() async throws {
         await RelocGPSEngine.shared.stop()
-        relocWarmLock.lock()
-        relocWarm = false
-        relocWarmLock.unlock()
     }
 
     private func restoreRealLocationFlow() async throws {
