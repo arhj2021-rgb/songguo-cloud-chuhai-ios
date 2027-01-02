@@ -177,7 +177,7 @@ struct LoginView: View {
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
-                        Text("先在 Shadowrocket 设置里开启「包含路由 10.7.0.1/32」并连接（保持状态栏 VPN 图标）；之后纯 5G、关 Wi‑Fi、松果 App 被划掉重开后都能继续改定位。")
+                        Text("本机定位由 App 内置的虚拟外设内核直接提供：纯 5G、关 Wi‑Fi、锁屏后都走这一条本机通道，不需要 Shadowrocket、VPN 或配对文件。")
                             .font(.system(size: 12.5))
                             .foregroundColor(.sgMuted)
                             .lineSpacing(3)
@@ -608,8 +608,6 @@ struct MapStatusBanner: View {
 
 struct MapBottomPanel: View {
     @EnvironmentObject var model: AppModel
-    @AppStorage(HotspotShortcut.confirmedKey) private var hotspotShortcutReady = false
-    @State private var shortcutImportOpened = false
     let onDevices: () -> Void
     let onSaveFavorite: () -> Void
     let onCoordinates: () -> Void
@@ -703,27 +701,6 @@ struct MapBottomPanel: View {
                 .font(.system(size: 11.5, design: .monospaced))
                 .foregroundColor(.sgMuted)
                 .lineLimit(1)
-
-            if model.localMode && !hotspotShortcutReady {
-                Button {
-                    shortcutImportOpened = true
-                    HotspotShortcut.openImportPage()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: shortcutImportOpened ? "checkmark.circle" : "square.and.arrow.down")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(shortcutImportOpened ? "点「加入捷徑」；提示已有同名请选「取消」返回" : "首次使用：安装热点快捷指令（只需一次）")
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(2)
-                    }
-                    .foregroundColor(shortcutImportOpened ? .sgMuted : .sgTeal)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.sgTeal.opacity(0.10)))
-                }
-                .buttonStyle(.plain)
-            }
 
             HStack(spacing: 8) {
                 Button {
@@ -868,7 +845,6 @@ struct AccountSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var installer = RenewalInstaller.shared
-    @AppStorage(HotspotShortcut.confirmedKey) private var hotspotShortcutReady = false
 
     private static let expirationFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -1062,46 +1038,23 @@ struct AccountSheet: View {
                 .padding(13)
                 .background(RoundedRectangle(cornerRadius: 15).fill(Color.white.opacity(0.72)))
 
-                Text("Windows 配对工具可登录同一账号，给多台 iPhone 写入配对文件并同步到云端；iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 App 直连修改：有 Wi‑Fi 直接走本机，纯 5G 自动调起「热点快捷指令」点亮个人热点，Shadowrocket 保持正常开启即可。")
+                Text("iPhone 端是一对一专属，只显示并控制本机，不显示也不能控制其他 iPhone。本机定位由 App 内置的虚拟外设内核直接提供：不依赖 Wi‑Fi、蜂窝网络、Shadowrocket 或电脑，锁屏后仍持续生效。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.sgMuted)
                     .lineSpacing(3)
 
                 if model.localMode {
                     HStack(spacing: 6) {
-                        Image(systemName: model.localLinkWarm ? "checkmark.circle.fill" : "circle.dashed")
-                            .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
-                        Text(model.localLinkWarm ? "本机通道正常：Wi‑Fi / 5G 都可以改定位" : "点「改到此处」会自动点亮个人热点并建立本机直连，保持 Shadowrocket 开启即可")
+                        Image(systemName: model.relocConfirmed ? "checkmark.circle.fill" : (model.relocNeedsRefresh ? "exclamationmark.triangle.fill" : (model.relocRunning ? "circle.dotted" : "circle.dashed")))
+                            .foregroundColor(model.relocConfirmed ? .sgTeal : (model.relocNeedsRefresh ? .sgWarn : .sgMuted))
+                        Text(model.relocConfirmed ? "外设定位已生效：可切换其他 App 使用；锁屏不受影响，远距离改点按提示刷新定位服务即可" : (model.relocNeedsRefresh ? "需要刷新定位服务：远距离改点先开飞行模式并彻底关闭 Wi‑Fi，再到 隐私与安全性 → 定位服务 关闭约 18–25 秒后再打开" : (model.relocRunning ? model.relocStatusText : "点「改到此处」启动本机外设定位（无需 Shadowrocket / 配对文件）")))
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(model.localLinkWarm ? .sgTeal : .sgMuted)
+                            .foregroundColor(model.relocConfirmed ? .sgTeal : (model.relocNeedsRefresh ? .sgWarn : .sgMuted))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.72)))
-
-                    if hotspotShortcutReady {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(.sgTeal)
-                            Text("热点快捷指令已就绪，不要重复安装")
-                                .foregroundColor(.sgMuted)
-                        }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.72)))
-                    } else {
-                        Button {
-                            HotspotShortcut.openImportPage()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "square.and.arrow.down")
-                                Text("安装热点快捷指令（仅首次）")
-                            }
-                        }
-                        .buttonStyle(SGSecondaryButtonStyle())
-                    }
 
                     Button {
                         Task { await model.runDiagnostics() }
@@ -1110,7 +1063,7 @@ struct AccountSheet: View {
                             if model.diagnosticsRunning {
                                 ProgressView().scaleEffect(0.7)
                             }
-                            Text(model.diagnosticsRunning ? "正在测试本机链路…" : "测试本机链路")
+                            Text(model.diagnosticsRunning ? "正在检测外设定位…" : "检测外设定位")
                         }
                     }
                     .buttonStyle(SGSecondaryButtonStyle())
